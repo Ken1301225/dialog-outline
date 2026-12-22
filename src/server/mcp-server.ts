@@ -53,6 +53,12 @@ const AgentOperationSchema = z.discriminatedUnion('type', [
     forkId: z.string().min(1),
     newGoalTitle: z.string().min(1).optional(),
   }),
+  z.object({
+    type: z.literal('merge_goals'),
+    sourceGoalId: z.string().min(1).describe('GOAL ID to absorb and remove.'),
+    targetGoalId: z.string().min(1).describe('GOAL ID that keeps all merged items.'),
+    mergedTitle: z.string().min(1).optional().describe('Optional new title for the merged GOAL.'),
+  }),
 ]);
 
 const UiActionSchema = z.discriminatedUnion('type', [
@@ -96,6 +102,12 @@ const UiActionSchema = z.discriminatedUnion('type', [
     newGoalTitle: z.string().optional(),
   }),
   z.object({ type: z.literal('dismiss_fork'), goalId: z.string().min(1), forkId: z.string().min(1) }),
+  z.object({
+    type: z.literal('merge_goals'),
+    sourceGoalId: z.string().min(1),
+    targetGoalId: z.string().min(1),
+    mergedTitle: z.string().min(1).optional(),
+  }),
 ]);
 
 export interface DialogOutlineServerOptions {
@@ -162,7 +174,7 @@ export function createDialogOutlineServer(options: DialogOutlineServerOptions): 
     {
       title: 'Dialog Outline',
       description:
-        'Open or update the Dialog Outline side pane for a conversation. Pass conversationId and incremental operations (start_goal, update_goal, add_items, update_item, remove_item, promote_fork), or call with {} to open the current outline.',
+        'Open or update the Dialog Outline side pane for a conversation. Pass conversationId and incremental operations (start_goal, update_goal, add_items, update_item, remove_item, promote_fork, merge_goals), or call with {} to open the current outline.',
       inputSchema: {
         conversationId: z
           .string()

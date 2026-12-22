@@ -36,6 +36,9 @@ describe('Built plugin bundle (CSP & standalone execution)', () => {
     expect(html).toContain('<title>Dialog Outline</title>');
     expect(html).not.toMatch(/<script[^>]+src=["']https?:\/\//i);
     expect(html).not.toMatch(/<link[^>]+href=["']https?:\/\//i);
+    // Regression guard: prevent flex-column shrinking from clipping expanded GOAL cards
+    expect(html).toMatch(/\.goal-card\{[^}]*flex-shrink:0/);
+    expect(html).toMatch(/\.board-content\{[^}]*min-height:0/);
   });
 
   it('executes standalone bundled dist/server.mjs and dist/sync-hook.mjs end-to-end', async () => {

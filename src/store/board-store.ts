@@ -169,6 +169,151 @@ function promoteForkInternal(
   return { targetGoal: created, reused: false };
 }
 
+const FORK_STATUS_RANK: Record<'dismissed' | 'open' | 'promoted', number> = {
+  dismissed: 0,
+  open: 1,
+  promoted: 2,
+};
+
+function mergeGoalsInternal(
+  board: ConversationBoard,
+  sourceGoalId: string,
+  targetGoalId: string,
+  now: string,
+  mergedTitle?: string,
+): { sourceTitle: string; targetGoal: GoalCard } {
+  if (sourceGoalId === targetGoalId) {
+    throw new Error('Cannot merge a GOAL into itself.');
+  }
+  const sourceIndex = board.goals.findIndex((g) => g.id === sourceGoalId);
+  if (sourceIndex === -1) {
+    throw new Error(`Source GOAL "${sourceGoalId}" was not found.`);
+  }
+  const target = board.goals.find((g) => g.id === targetGoalId);
+  if (!target) {
+    throw new Error(`Target GOAL "${targetGoalId}" was not found.`);
+  }
+  const source = board.goals[sourceIndex]!;
+
+  if (mergedTitle !== undefined) {
+    const cleanTitle = normalizeText(mergedTitle);
+    if (!cleanTitle) {
+      throw new Error('Merged GOAL title cannot be empty.');
+    }
+    target.title = cleanTitle;
+  }
+
+  // Merge TODOs (dedupe by normalized text, preserving completed state)
+  for (const todo of source.todos) {
+    const key = normalizeKey(todo.text);
+    const existing = target.todos.find((t) => normalizeKey(t.text) === key);
+    if (existing) {
+      if (todo.done && !existing.done) {
+        existing.done = true;
+        existing.updatedAt = now;
+      }
+    } else {
+      const id = target.todos.some((t) => t.id === todo.id)
+        ? `t${board.nextIds.todo++}`
+        : todo.id;
+      target.todos.push({ ...todo, id, updatedAt: now });
+    }
+  }
+
+  // Merge CONFIRMs (dedupe by normalized text)
+  for (const confirm of source.confirms) {
+    const key = normalizeKey(confirm.text);
+    if (!target.confirms.some((c) => normalizeKey(c.text) === key)) {
+      const id = target.confirms.some((c) => c.id === confirm.id)
+        ? `c${board.nextIds.confirm++}`
+        : confirm.id;
+      target.confirms.push({ ...confirm, id, updatedAt: now });
+    }
+  }
+
+  // Clean up any fork inside target that spawned source (no longer a separate branch)
+  for (const fork of target.forks) {
+    if (fork.promotedGoalId === source.id) {
+      fork.status = 'dismissed';
+      delete fork.promotedGoalId;
+      fork.updatedAt = now;
+    }
+  }
+
+  // Merge FORKs (skip self-loop forks pointing to target, dedupe by normalized text)
+  for (const fork of source.forks) {
+    if (fork.promotedGoalId === target.id) {
+      continue;
+    }
+    const key = normalizeKey(fork.text);
+    const existing = target.forks.find((f) => normalizeKey(f.text) === key);
+    if (existing) {
+      if (FORK_STATUS_RANK[fork.status] > FORK_STATUS_RANK[existing.status]) {
+        existing.status = fork.status;
+        if (fork.status === 'promoted' && fork.promotedGoalId && fork.promotedGoalId !== target.id) {
+          existing.promotedGoalId = fork.promotedGoalId;
+        } else {
+          delete existing.promotedGoalId;
+        }
+        existing.updatedAt = now;
+      }
+    } else {
+      const id = target.forks.some((f) => f.id === fork.id)
+        ? `f${board.nextIds.fork++}`
+        : fork.id;
+      const cloned = { ...fork, id, updatedAt: now };
+      if (cloned.promotedGoalId === source.id || cloned.promotedGoalId === target.id) {
+        cloned.status = 'dismissed';
+        delete cloned.promotedGoalId;
+      }
+      target.forks.push(cloned);
+    }
+  }
+
+  // Clear self-lineage if target was branched from source
+  if (target.parentGoalId === source.id) {
+    delete target.parentGoalId;
+    delete target.originForkId;
+  }
+
+  // Remove source goal
+  board.goals.splice(sourceIndex, 1);
+
+  // Reparent remaining goals and re-point forks referencing source -> target
+  for (const goal of board.goals) {
+    if (goal.id !== target.id && goal.parentGoalId === source.id) {
+      goal.parentGoalId = target.id;
+      goal.updatedAt = now;
+    }
+    if (goal.id !== target.id) {
+      for (const fork of goal.forks) {
+        if (fork.promotedGoalId === source.id) {
+          fork.promotedGoalId = target.id;
+          fork.updatedAt = now;
+        }
+      }
+    }
+  }
+
+  // Resolve merged status, folding, and activeGoalId
+  const becomesActive = source.status === 'active' || target.status === 'active';
+  if (becomesActive) {
+    foldAllGoals(board);
+    target.status = 'active';
+    target.folded = false;
+    board.activeGoalId = target.id;
+  } else {
+    target.status = 'done';
+    target.folded = false;
+    if (board.activeGoalId === source.id) {
+      board.activeGoalId = pickFallbackActiveGoalId(board);
+    }
+  }
+  target.updatedAt = now;
+
+  return { sourceTitle: source.title, targetGoal: target };
+}
+
 function applySingleAgentOperation(
   board: ConversationBoard,
   op: AgentOperation,
@@ -285,6 +430,11 @@ function applySingleAgentOperation(
     case 'promote_fork': {
       const goal = resolveTargetGoal(board, op.goalId);
       promoteForkInternal(board, goal, op.forkId, now, op.newGoalTitle);
+      return;
+    }
+
+    case 'merge_goals': {
+      mergeGoalsInternal(board, op.sourceGoalId, op.targetGoalId, now, op.mergedTitle);
       return;
     }
   }
@@ -548,6 +698,22 @@ export function applyUiAction(
       recordUserChange(
         next,
         `${fork.status === 'dismissed' ? 'Dismissed' : 'Reopened'} FORK ${fork.id} ("${fork.text}") in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'merge_goals': {
+      const { sourceTitle, targetGoal } = mergeGoalsInternal(
+        next,
+        action.sourceGoalId,
+        action.targetGoalId,
+        now,
+        action.mergedTitle,
+      );
+      recordUserChange(
+        next,
+        `Merged GOAL ${action.sourceGoalId} ("${sourceTitle}") into GOAL ${targetGoal.id} ("${targetGoal.title}")`,
         now,
       );
       return next;

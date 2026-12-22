@@ -15,6 +15,7 @@ Each design topic appears as a **GOAL** card organized into three sections:
   - Double-click any GOAL title or item to edit inline.
   - Check off TODOs, promote a resolved TODO straight into **CONFIRM** (`→✓`), or click **`💬`** to discuss a TODO in chat.
   - Branch any **FORK** into its own active **GOAL** (`↗` Branch & Discuss, or quiet `↳` Branch) while automatically folding the parent card and preserving parent/child links.
+  - Merge two overlapping **GOAL** cards into one (via the card's Merge button or assistant `merge_goals`), deduplicating TODO, CONFIRM, and FORK items and updating branch links.
   - Attach individual items or an entire GOAL as context pills (`📎`) for your next message.
 - **Two-way sync hook**: Lightweight `SessionStart` / `PreInvocation` hook notifies the assistant of manual UI edits between turns so manual changes and AI updates stay in sync.
 - **Per-conversation persistence**: Stored atomically as JSON under Antigravity's `${PLUGIN_DATA}`.

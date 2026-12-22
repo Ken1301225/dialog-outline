@@ -114,6 +114,12 @@ export type AgentOperation =
       goalId?: string;
       forkId: string;
       newGoalTitle?: string;
+    }
+  | {
+      type: 'merge_goals';
+      sourceGoalId: string;
+      targetGoalId: string;
+      mergedTitle?: string;
     };
 
 export type UiAction =
@@ -130,4 +136,5 @@ export type UiAction =
   | { type: 'promote_todo_to_confirm'; goalId: string; itemId: string; confirmText?: string }
   | { type: 'delete_item'; goalId: string; kind: ItemKind; itemId: string }
   | { type: 'promote_fork'; goalId: string; forkId: string; newGoalTitle?: string }
-  | { type: 'dismiss_fork'; goalId: string; forkId: string };
+  | { type: 'dismiss_fork'; goalId: string; forkId: string }
+  | { type: 'merge_goals'; sourceGoalId: string; targetGoalId: string; mergedTitle?: string };

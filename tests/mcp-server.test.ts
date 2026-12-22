@@ -151,6 +151,45 @@ describe('Dialog Outline MCP Server', () => {
     const textContent = (readRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? '';
     expect(textContent).toContain('[g2] Keyboard shortcuts (active, open, from g1/f1)');
 
+    // 6. Merge g2 back into g1 via ui_mutate
+    const mergedRes = await client.callTool({
+      name: 'ui_mutate',
+      arguments: {
+        conversationId: 'conv-e2e',
+        action: {
+          type: 'merge_goals',
+          sourceGoalId: 'g2',
+          targetGoalId: 'g1',
+          mergedTitle: 'Side-pane plugin + Shortcuts',
+        },
+      },
+    });
+    expect(mergedRes.isError).toBeFalsy();
+    const mergedPayload = mergedRes.structuredContent as BoardPayload;
+    expect(mergedPayload.board.goals).toHaveLength(1);
+    expect(mergedPayload.board.goals[0]?.title).toBe('Side-pane plugin + Shortcuts');
+
+    // 7. Agent can also merge two goals via dialog_outline_sync
+    await client.callTool({
+      name: 'dialog_outline_sync',
+      arguments: {
+        conversationId: 'conv-e2e',
+        operations: [
+          { type: 'start_goal', title: 'Extra thread' },
+          { type: 'add_items', confirms: ['Extra decision'] },
+          { type: 'merge_goals', sourceGoalId: 'g3', targetGoalId: 'g1' },
+        ],
+      },
+    });
+    const afterAgentMerge = await client.callTool({
+      name: 'dialog_outline_read',
+      arguments: { conversationId: 'conv-e2e' },
+    });
+    const finalText =
+      (afterAgentMerge.content as Array<{ type: string; text?: string }>)[0]?.text ?? '';
+    expect(finalText).toContain('Extra decision');
+    expect(finalText).not.toContain('[g3]');
+
     await client.close();
   });
 });

@@ -53,12 +53,48 @@ export function GoalCard({
   onToggleAttach,
 }: GoalCardProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [mergedTitle, setMergedTitle] = useState('');
 
+  const otherGoals = allGoals.filter((g) => g.id !== goal.id);
   const openTodos = goal.todos.filter((t) => !t.done).length;
   const openForks = goal.forks.filter((f) => f.status === 'open').length;
   const parentGoal = goal.parentGoalId
     ? allGoals.find((g) => g.id === goal.parentGoalId)
     : undefined;
+
+  const openMergePanel = () => {
+    if (otherGoals.length === 0) return;
+    const defaultTarget =
+      otherGoals.find((g) => g.status === 'active') ?? otherGoals[otherGoals.length - 1]!;
+    setMergeTargetId(defaultTarget.id);
+    setMergedTitle(defaultTarget.title);
+    setConfirmDelete(false);
+    setMerging(true);
+  };
+
+  const handleConfirmMerge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mergeTargetId) return;
+    const targetId = mergeTargetId;
+    const title = mergedTitle.trim();
+    setMerging(false);
+    const ok = await onMutate({
+      type: 'merge_goals',
+      sourceGoalId: goal.id,
+      targetGoalId: targetId,
+      ...(title ? { mergedTitle: title } : {}),
+    });
+    if (ok !== false) {
+      requestAnimationFrame(() => {
+        document.getElementById(`goal-${targetId}`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+      });
+    }
+  };
 
   const goalAttachRef = buildGoalAttachRef(goal);
   const isGoalAttached = attachedKeys.has(goalAttachRef.key);
@@ -174,13 +210,35 @@ export function GoalCard({
                   </svg>
                 </button>
               )}
+              {!goal.folded && otherGoals.length > 0 && (
+                <button
+                  type="button"
+                  className={`icon-btn${merging ? ' active' : ''}`}
+                  title="Merge this GOAL into another GOAL"
+                  aria-label="Merge GOAL"
+                  onClick={() => (merging ? setMerging(false) : openMergePanel())}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M4 3v4a3 3 0 0 0 3 3h5M12 3v10M9.5 7.5L12 10l-2.5 2.5"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              )}
               {!goal.folded && (
                 <button
                   type="button"
                   className="icon-btn danger"
                   title="Delete GOAL"
                   aria-label="Delete GOAL"
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={() => {
+                    setMerging(false);
+                    setConfirmDelete(true);
+                  }}
                 >
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
                     <path
@@ -220,6 +278,80 @@ export function GoalCard({
 
       {!goal.folded && (
         <div className="goal-body">
+          {merging && otherGoals.length > 0 && (
+            <form className="merge-panel" onSubmit={handleConfirmMerge}>
+              <div className="merge-panel-title">
+                <span>Merge &ldquo;{goal.title}&rdquo; into another GOAL</span>
+              </div>
+              <div className="merge-field">
+                <label className="merge-label" htmlFor={`merge-target-${goal.id}`}>
+                  Target GOAL
+                </label>
+                <select
+                  id={`merge-target-${goal.id}`}
+                  className="conv-switcher"
+                  value={mergeTargetId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const prevTarget = otherGoals.find((g) => g.id === mergeTargetId);
+                    const nextTarget = otherGoals.find((g) => g.id === nextId);
+                    setMergeTargetId(nextId);
+                    if (
+                      nextTarget &&
+                      (!mergedTitle.trim() || mergedTitle === prevTarget?.title)
+                    ) {
+                      setMergedTitle(nextTarget.title);
+                    }
+                  }}
+                >
+                  {otherGoals.map((other) => (
+                    <option key={other.id} value={other.id}>
+                      [{other.id}] {other.title} ({other.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="merge-field">
+                <label className="merge-label" htmlFor={`merge-title-${goal.id}`}>
+                  <span>Merged title</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-tiny"
+                    onClick={() => setMergedTitle(goal.title)}
+                  >
+                    Use this title
+                  </button>
+                </label>
+                <input
+                  id={`merge-title-${goal.id}`}
+                  className="text-input"
+                  value={mergedTitle}
+                  onChange={(e) => setMergedTitle(e.target.value)}
+                  placeholder="Title for the merged GOAL"
+                />
+              </div>
+              <p className="merge-hint">
+                Combines all TODO, CONFIRM, and FORK items into one card (deduplicated).
+              </p>
+              <div className="merge-actions">
+                <button
+                  type="button"
+                  className="btn btn-tiny"
+                  onClick={() => setMerging(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-tiny"
+                  disabled={!mergeTargetId || !mergedTitle.trim()}
+                >
+                  Merge GOALs
+                </button>
+              </div>
+            </form>
+          )}
+
           {parentGoal && (
             <button
               type="button"

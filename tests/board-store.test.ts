@@ -235,4 +235,116 @@ describe('board-store', () => {
     expect(seen.lastAgentSeenRevision).toBe(seen.revision);
     expect(seen.pendingUserChanges).toHaveLength(0);
   });
+
+  it('merges two GOALs into one, deduplicating items, preserving done TODOs, and updating lineage', () => {
+    let board = createEmptyBoard('conv-1', T1);
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'start_goal', title: 'Base RL Plan' },
+        {
+          type: 'add_items',
+          todos: ['Check batch size', 'Check reward scale'],
+          confirms: ['Freeze VideoDiT'],
+          forks: ['Try PMPO head', 'Compare IDQL'],
+        },
+        { type: 'promote_fork', goalId: 'g1', forkId: 'f1', newGoalTitle: 'PMPO Head Branch' },
+        {
+          type: 'add_items',
+          goalId: 'g2',
+          todos: ['check batch size', 'Tune KL beta'],
+          confirms: ['freeze videodit', 'Use offline BC warmup'],
+          forks: ['compare idql', 'Test DPO variant'],
+        },
+        { type: 'update_item', goalId: 'g2', kind: 'todo', itemId: 't3', done: true },
+        { type: 'promote_fork', goalId: 'g2', forkId: 'f4', newGoalTitle: 'DPO Sub-branch' },
+      ],
+      T1,
+    );
+
+    // Merge g2 (PMPO Head Branch) back into g1 (Base RL Plan) with a combined title
+    board = applyUiAction(
+      board,
+      {
+        type: 'merge_goals',
+        sourceGoalId: 'g2',
+        targetGoalId: 'g1',
+        mergedTitle: 'Unified RL + PMPO Plan',
+      },
+      T2,
+    );
+
+    expect(board.goals.map((g) => g.id)).toEqual(['g1', 'g3']);
+    expect(board.activeGoalId).toBe('g1');
+
+    const merged = board.goals[0]!;
+    expect(merged).toMatchObject({
+      id: 'g1',
+      title: 'Unified RL + PMPO Plan',
+      status: 'active',
+      folded: false,
+    });
+    // g3 should be folded and reparented from g2 -> g1
+    expect(board.goals[1]).toMatchObject({
+      id: 'g3',
+      folded: true,
+      parentGoalId: 'g1',
+    });
+
+    // Deduplicated TODOs: "Check batch size" absorbed done=true from g2; "Tune KL beta" appended
+    expect(merged.todos.map((t) => [t.text, t.done])).toEqual([
+      ['Check batch size', true],
+      ['Check reward scale', false],
+      ['Tune KL beta', false],
+    ]);
+
+    // Deduplicated CONFIRMs
+    expect(merged.confirms.map((c) => c.text)).toEqual([
+      'Freeze VideoDiT',
+      'Use offline BC warmup',
+    ]);
+
+    // f1 (which pointed to merged source g2) has no dangling promotedGoalId and is dismissed;
+    // f2 ("Compare IDQL") deduped; f4 ("Test DPO variant") preserved with promotedGoalId -> g3
+    expect(merged.forks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'f1', status: 'dismissed' }),
+        expect.objectContaining({ id: 'f2', text: 'Compare IDQL', status: 'open' }),
+        expect.objectContaining({ id: 'f4', text: 'Test DPO variant', status: 'promoted', promotedGoalId: 'g3' }),
+      ]),
+    );
+    expect(merged.forks.find((f) => f.id === 'f1')?.promotedGoalId).toBeUndefined();
+    expect(board.pendingUserChanges.at(-1)?.summary).toContain('Merged GOAL g2');
+  });
+
+  it('keeps merged status done when both GOALs are done and rejects merging a GOAL into itself', () => {
+    let board = createEmptyBoard('conv-1', T1);
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'start_goal', title: 'Old A' },
+        { type: 'update_goal', goalId: 'g1', status: 'done' },
+        { type: 'start_goal', title: 'Old B' },
+        { type: 'update_goal', goalId: 'g2', status: 'done' },
+      ],
+      T1,
+    );
+
+    expect(() =>
+      applyAgentOperations(board, [{ type: 'merge_goals', sourceGoalId: 'g1', targetGoalId: 'g1' }], T2),
+    ).toThrow(/itself/i);
+
+    board = applyAgentOperations(
+      board,
+      [{ type: 'merge_goals', sourceGoalId: 'g2', targetGoalId: 'g1' }],
+      T2,
+    );
+    expect(board.goals).toHaveLength(1);
+    expect(board.goals[0]).toMatchObject({
+      id: 'g1',
+      title: 'Old A',
+      status: 'done',
+      folded: false,
+    });
+  });
 });
