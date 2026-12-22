@@ -1,0 +1,565 @@
+import type {
+  AgentOperation,
+  ConversationBoard,
+  GoalCard,
+  ItemKind,
+  UiAction,
+} from '../shared/types.js';
+
+const MAX_PENDING_USER_CHANGES = 20;
+
+export function createEmptyBoard(
+  conversationId: string,
+  now: string = new Date().toISOString(),
+): ConversationBoard {
+  return {
+    schemaVersion: 1,
+    conversationId,
+    revision: 0,
+    lastAgentSeenRevision: 0,
+    pendingUserChanges: [],
+    nextIds: { goal: 1, todo: 1, confirm: 1, fork: 1 },
+    activeGoalId: null,
+    goals: [],
+    updatedAt: now,
+  };
+}
+
+function normalizeText(raw: string): string {
+  return raw.trim();
+}
+
+function normalizeKey(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+function foldAllGoals(board: ConversationBoard): void {
+  for (const goal of board.goals) {
+    goal.folded = true;
+  }
+}
+
+function resolveTargetGoal(board: ConversationBoard, goalId?: string): GoalCard {
+  const id = goalId ?? board.activeGoalId;
+  if (!id) {
+    throw new Error('No active GOAL exists yet. Call start_goal first to create one.');
+  }
+  const goal = board.goals.find((g) => g.id === id);
+  if (!goal) {
+    throw new Error(`GOAL "${id}" was not found.`);
+  }
+  return goal;
+}
+
+function pickFallbackActiveGoalId(board: ConversationBoard): string | null {
+  for (let i = board.goals.length - 1; i >= 0; i--) {
+    const goal = board.goals[i];
+    if (goal && goal.status === 'active') {
+      return goal.id;
+    }
+  }
+  return null;
+}
+
+function createGoalCard(
+  board: ConversationBoard,
+  title: string,
+  now: string,
+  lineage?: { parentGoalId: string; originForkId: string },
+): GoalCard {
+  const cleanTitle = normalizeText(title);
+  if (!cleanTitle) {
+    throw new Error('GOAL title cannot be empty.');
+  }
+
+  foldAllGoals(board);
+  const id = `g${board.nextIds.goal++}`;
+  const card: GoalCard = {
+    id,
+    title: cleanTitle,
+    status: 'active',
+    folded: false,
+    ...(lineage ? { parentGoalId: lineage.parentGoalId, originForkId: lineage.originForkId } : {}),
+    todos: [],
+    confirms: [],
+    forks: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  board.goals.push(card);
+  board.activeGoalId = id;
+  return card;
+}
+
+function addItemToGoal(
+  board: ConversationBoard,
+  goal: GoalCard,
+  kind: ItemKind,
+  rawText: string,
+  now: string,
+): { added: boolean; id?: string; text: string } {
+  const text = normalizeText(rawText);
+  if (!text) {
+    return { added: false, text: '' };
+  }
+  const key = normalizeKey(text);
+
+  if (kind === 'todo') {
+    if (goal.todos.some((t) => normalizeKey(t.text) === key)) {
+      return { added: false, text };
+    }
+    const id = `t${board.nextIds.todo++}`;
+    goal.todos.push({ id, text, done: false, updatedAt: now });
+    goal.updatedAt = now;
+    return { added: true, id, text };
+  }
+
+  if (kind === 'confirm') {
+    if (goal.confirms.some((c) => normalizeKey(c.text) === key)) {
+      return { added: false, text };
+    }
+    const id = `c${board.nextIds.confirm++}`;
+    goal.confirms.push({ id, text, updatedAt: now });
+    goal.updatedAt = now;
+    return { added: true, id, text };
+  }
+
+  if (goal.forks.some((f) => normalizeKey(f.text) === key)) {
+    return { added: false, text };
+  }
+  const id = `f${board.nextIds.fork++}`;
+  goal.forks.push({ id, text, status: 'open', updatedAt: now });
+  goal.updatedAt = now;
+  return { added: true, id, text };
+}
+
+function promoteForkInternal(
+  board: ConversationBoard,
+  sourceGoal: GoalCard,
+  forkId: string,
+  now: string,
+  newGoalTitle?: string,
+): { targetGoal: GoalCard; reused: boolean } {
+  const fork = sourceGoal.forks.find((f) => f.id === forkId);
+  if (!fork) {
+    throw new Error(`FORK "${forkId}" was not found in GOAL "${sourceGoal.id}".`);
+  }
+
+  if (fork.promotedGoalId) {
+    const existing = board.goals.find((g) => g.id === fork.promotedGoalId);
+    if (existing) {
+      foldAllGoals(board);
+      existing.status = 'active';
+      existing.folded = false;
+      existing.updatedAt = now;
+      board.activeGoalId = existing.id;
+      return { targetGoal: existing, reused: true };
+    }
+  }
+
+  const title = newGoalTitle && normalizeText(newGoalTitle) ? normalizeText(newGoalTitle) : fork.text;
+  const created = createGoalCard(board, title, now, {
+    parentGoalId: sourceGoal.id,
+    originForkId: fork.id,
+  });
+  fork.status = 'promoted';
+  fork.promotedGoalId = created.id;
+  fork.updatedAt = now;
+  sourceGoal.updatedAt = now;
+  return { targetGoal: created, reused: false };
+}
+
+function applySingleAgentOperation(
+  board: ConversationBoard,
+  op: AgentOperation,
+  now: string,
+): void {
+  switch (op.type) {
+    case 'start_goal': {
+      createGoalCard(board, op.title, now);
+      return;
+    }
+
+    case 'update_goal': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      if (op.title !== undefined) {
+        const clean = normalizeText(op.title);
+        if (!clean) throw new Error('GOAL title cannot be empty.');
+        goal.title = clean;
+      }
+      if (op.status !== undefined) {
+        if (op.status === 'done') {
+          goal.status = 'done';
+          goal.folded = true;
+          if (board.activeGoalId === goal.id) {
+            board.activeGoalId = pickFallbackActiveGoalId(board);
+          }
+        } else {
+          foldAllGoals(board);
+          goal.status = 'active';
+          goal.folded = false;
+          board.activeGoalId = goal.id;
+        }
+      }
+      if (op.folded !== undefined) {
+        goal.folded = op.folded;
+      }
+      goal.updatedAt = now;
+      return;
+    }
+
+    case 'add_items': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      for (const text of op.todos ?? []) {
+        addItemToGoal(board, goal, 'todo', text, now);
+      }
+      for (const text of op.confirms ?? []) {
+        addItemToGoal(board, goal, 'confirm', text, now);
+      }
+      for (const text of op.forks ?? []) {
+        addItemToGoal(board, goal, 'fork', text, now);
+      }
+      return;
+    }
+
+    case 'update_item': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      if (op.kind === 'todo') {
+        const item = goal.todos.find((t) => t.id === op.itemId);
+        if (!item) throw new Error(`TODO "${op.itemId}" not found in GOAL "${goal.id}".`);
+        if (op.text !== undefined) {
+          const clean = normalizeText(op.text);
+          if (!clean) throw new Error('TODO text cannot be empty.');
+          item.text = clean;
+        }
+        if (op.done !== undefined) item.done = op.done;
+        item.updatedAt = now;
+      } else if (op.kind === 'confirm') {
+        const item = goal.confirms.find((c) => c.id === op.itemId);
+        if (!item) throw new Error(`CONFIRM "${op.itemId}" not found in GOAL "${goal.id}".`);
+        if (op.text !== undefined) {
+          const clean = normalizeText(op.text);
+          if (!clean) throw new Error('CONFIRM text cannot be empty.');
+          item.text = clean;
+        }
+        item.updatedAt = now;
+      } else {
+        const item = goal.forks.find((f) => f.id === op.itemId);
+        if (!item) throw new Error(`FORK "${op.itemId}" not found in GOAL "${goal.id}".`);
+        if (op.text !== undefined) {
+          const clean = normalizeText(op.text);
+          if (!clean) throw new Error('FORK text cannot be empty.');
+          item.text = clean;
+        }
+        if (op.forkStatus !== undefined) {
+          item.status = op.forkStatus;
+          if (op.forkStatus !== 'promoted') {
+            delete item.promotedGoalId;
+          }
+        }
+        item.updatedAt = now;
+      }
+      goal.updatedAt = now;
+      return;
+    }
+
+    case 'remove_item': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      if (op.kind === 'todo') {
+        const idx = goal.todos.findIndex((t) => t.id === op.itemId);
+        if (idx === -1) throw new Error(`TODO "${op.itemId}" not found in GOAL "${goal.id}".`);
+        goal.todos.splice(idx, 1);
+      } else if (op.kind === 'confirm') {
+        const idx = goal.confirms.findIndex((c) => c.id === op.itemId);
+        if (idx === -1) throw new Error(`CONFIRM "${op.itemId}" not found in GOAL "${goal.id}".`);
+        goal.confirms.splice(idx, 1);
+      } else {
+        const idx = goal.forks.findIndex((f) => f.id === op.itemId);
+        if (idx === -1) throw new Error(`FORK "${op.itemId}" not found in GOAL "${goal.id}".`);
+        goal.forks.splice(idx, 1);
+      }
+      goal.updatedAt = now;
+      return;
+    }
+
+    case 'promote_fork': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      promoteForkInternal(board, goal, op.forkId, now, op.newGoalTitle);
+      return;
+    }
+  }
+}
+
+export function applyAgentOperations(
+  board: ConversationBoard,
+  operations: AgentOperation[],
+  now: string = new Date().toISOString(),
+): ConversationBoard {
+  const next = structuredClone(board);
+  for (const op of operations) {
+    applySingleAgentOperation(next, op, now);
+  }
+  if (operations.length > 0) {
+    next.revision += 1;
+    next.updatedAt = now;
+  }
+  next.lastAgentSeenRevision = next.revision;
+  next.pendingUserChanges = [];
+  return next;
+}
+
+function recordUserChange(board: ConversationBoard, summary: string, now: string): void {
+  board.revision += 1;
+  board.updatedAt = now;
+  board.pendingUserChanges.push({ revision: board.revision, summary, at: now });
+  if (board.pendingUserChanges.length > MAX_PENDING_USER_CHANGES) {
+    board.pendingUserChanges.splice(0, board.pendingUserChanges.length - MAX_PENDING_USER_CHANGES);
+  }
+}
+
+export function applyUiAction(
+  board: ConversationBoard,
+  action: UiAction,
+  now: string = new Date().toISOString(),
+): ConversationBoard {
+  const next = structuredClone(board);
+
+  switch (action.type) {
+    case 'create_goal': {
+      const card = createGoalCard(next, action.title, now);
+      recordUserChange(next, `Started GOAL ${card.id} ("${card.title}")`, now);
+      return next;
+    }
+
+    case 'rename_goal': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const clean = normalizeText(action.title);
+      if (!clean) throw new Error('GOAL title cannot be empty.');
+      goal.title = clean;
+      goal.updatedAt = now;
+      recordUserChange(next, `Renamed GOAL ${goal.id} to "${goal.title}"`, now);
+      return next;
+    }
+
+    case 'toggle_fold': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      goal.folded = !goal.folded;
+      goal.updatedAt = now;
+      next.revision += 1;
+      next.updatedAt = now;
+      return next;
+    }
+
+    case 'fold_all': {
+      foldAllGoals(next);
+      next.revision += 1;
+      next.updatedAt = now;
+      return next;
+    }
+
+    case 'unfold_active': {
+      foldAllGoals(next);
+      const target =
+        next.goals.find((g) => g.id === next.activeGoalId) ?? next.goals[next.goals.length - 1];
+      if (target) {
+        target.folded = false;
+      }
+      next.revision += 1;
+      next.updatedAt = now;
+      return next;
+    }
+
+    case 'set_goal_status': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      if (action.status === 'done') {
+        goal.status = 'done';
+        goal.folded = true;
+        if (next.activeGoalId === goal.id) {
+          next.activeGoalId = pickFallbackActiveGoalId(next);
+        }
+        goal.updatedAt = now;
+        recordUserChange(next, `Marked GOAL ${goal.id} ("${goal.title}") as done`, now);
+      } else {
+        foldAllGoals(next);
+        goal.status = 'active';
+        goal.folded = false;
+        next.activeGoalId = goal.id;
+        goal.updatedAt = now;
+        recordUserChange(next, `Reopened GOAL ${goal.id} ("${goal.title}")`, now);
+      }
+      return next;
+    }
+
+    case 'delete_goal': {
+      const idx = next.goals.findIndex((g) => g.id === action.goalId);
+      if (idx === -1) throw new Error(`GOAL "${action.goalId}" was not found.`);
+      const [removed] = next.goals.splice(idx, 1);
+      if (next.activeGoalId === action.goalId) {
+        next.activeGoalId = pickFallbackActiveGoalId(next);
+      }
+      for (const goal of next.goals) {
+        for (const fork of goal.forks) {
+          if (fork.promotedGoalId === action.goalId) {
+            fork.status = 'open';
+            delete fork.promotedGoalId;
+            fork.updatedAt = now;
+          }
+        }
+      }
+      recordUserChange(next, `Deleted GOAL ${action.goalId} ("${removed?.title ?? ''}")`, now);
+      return next;
+    }
+
+    case 'add_item': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const res = addItemToGoal(next, goal, action.kind, action.text, now);
+      if (res.added) {
+        const label = action.kind.toUpperCase();
+        recordUserChange(
+          next,
+          `Added ${label} ${res.id} ("${res.text}") to GOAL ${goal.id}`,
+          now,
+        );
+      }
+      return next;
+    }
+
+    case 'update_item': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const clean = normalizeText(action.text);
+      if (!clean) throw new Error('Item text cannot be empty.');
+      if (action.kind === 'todo') {
+        const item = goal.todos.find((t) => t.id === action.itemId);
+        if (!item) throw new Error(`TODO "${action.itemId}" not found.`);
+        item.text = clean;
+        item.updatedAt = now;
+      } else if (action.kind === 'confirm') {
+        const item = goal.confirms.find((c) => c.id === action.itemId);
+        if (!item) throw new Error(`CONFIRM "${action.itemId}" not found.`);
+        item.text = clean;
+        item.updatedAt = now;
+      } else {
+        const item = goal.forks.find((f) => f.id === action.itemId);
+        if (!item) throw new Error(`FORK "${action.itemId}" not found.`);
+        item.text = clean;
+        item.updatedAt = now;
+      }
+      goal.updatedAt = now;
+      recordUserChange(
+        next,
+        `Edited ${action.kind.toUpperCase()} ${action.itemId} to "${clean}" in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'toggle_todo': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const item = goal.todos.find((t) => t.id === action.itemId);
+      if (!item) throw new Error(`TODO "${action.itemId}" not found.`);
+      item.done = action.done !== undefined ? action.done : !item.done;
+      item.updatedAt = now;
+      goal.updatedAt = now;
+      recordUserChange(
+        next,
+        `${item.done ? 'Checked' : 'Unchecked'} TODO ${item.id} ("${item.text}") in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'promote_todo_to_confirm': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const item = goal.todos.find((t) => t.id === action.itemId);
+      if (!item) throw new Error(`TODO "${action.itemId}" not found.`);
+      item.done = true;
+      item.updatedAt = now;
+      const confirmText =
+        action.confirmText && normalizeText(action.confirmText)
+          ? normalizeText(action.confirmText)
+          : item.text;
+      const added = addItemToGoal(next, goal, 'confirm', confirmText, now);
+      goal.updatedAt = now;
+      recordUserChange(
+        next,
+        added.added
+          ? `Resolved TODO ${item.id} into CONFIRM ${added.id} ("${added.text}") in GOAL ${goal.id}`
+          : `Checked TODO ${item.id} ("${item.text}") in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'delete_item': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      let removedText = '';
+      if (action.kind === 'todo') {
+        const idx = goal.todos.findIndex((t) => t.id === action.itemId);
+        if (idx === -1) throw new Error(`TODO "${action.itemId}" not found.`);
+        removedText = goal.todos[idx]?.text ?? '';
+        goal.todos.splice(idx, 1);
+      } else if (action.kind === 'confirm') {
+        const idx = goal.confirms.findIndex((c) => c.id === action.itemId);
+        if (idx === -1) throw new Error(`CONFIRM "${action.itemId}" not found.`);
+        removedText = goal.confirms[idx]?.text ?? '';
+        goal.confirms.splice(idx, 1);
+      } else {
+        const idx = goal.forks.findIndex((f) => f.id === action.itemId);
+        if (idx === -1) throw new Error(`FORK "${action.itemId}" not found.`);
+        removedText = goal.forks[idx]?.text ?? '';
+        goal.forks.splice(idx, 1);
+      }
+      goal.updatedAt = now;
+      recordUserChange(
+        next,
+        `Removed ${action.kind.toUpperCase()} ${action.itemId} ("${removedText}") from GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'promote_fork': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const { targetGoal, reused } = promoteForkInternal(
+        next,
+        goal,
+        action.forkId,
+        now,
+        action.newGoalTitle,
+      );
+      recordUserChange(
+        next,
+        reused
+          ? `Switched to promoted GOAL ${targetGoal.id} ("${targetGoal.title}") from FORK ${action.forkId}`
+          : `Promoted FORK ${action.forkId} into active GOAL ${targetGoal.id} ("${targetGoal.title}")`,
+        now,
+      );
+      return next;
+    }
+
+    case 'dismiss_fork': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const fork = goal.forks.find((f) => f.id === action.forkId);
+      if (!fork) throw new Error(`FORK "${action.forkId}" not found.`);
+      fork.status = fork.status === 'dismissed' ? 'open' : 'dismissed';
+      if (fork.status !== 'promoted') {
+        delete fork.promotedGoalId;
+      }
+      fork.updatedAt = now;
+      goal.updatedAt = now;
+      recordUserChange(
+        next,
+        `${fork.status === 'dismissed' ? 'Dismissed' : 'Reopened'} FORK ${fork.id} ("${fork.text}") in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+  }
+}
+
+export function markAgentSeen(board: ConversationBoard): ConversationBoard {
+  const next = structuredClone(board);
+  next.lastAgentSeenRevision = next.revision;
+  next.pendingUserChanges = [];
+  return next;
+}
