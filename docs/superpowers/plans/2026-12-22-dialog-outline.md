@@ -4,7 +4,7 @@
 
 **Goal:** Build and install the `dialog-outline` Antigravity MCP App plugin that renders collapsible per-conversation GOAL / TODO / CONFIRM / FORK cards in the side pane, auto-tracks planning discussions, and syncs manual UI edits back to the assistant.
 
-**Architecture:** Single TypeScript repository (`/home/ken/.gemini/antigravity/scratch/dialog-outline`) with shared types across four clean units: pure state reducer (`src/store/board-store.ts`), atomic JSON persistence (`src/store/persistence.ts`), lifecycle sync hook (`src/hook/sync-hook.ts`), MCP server (`src/server/mcp-server.ts`), and single-file React MCP App UI (`src/ui/`). `esbuild` bundles `dist/server.mjs` and `dist/sync-hook.mjs` with zero runtime `node_modules`, Vite + `vite-plugin-singlefile` bundles `dist/app.html`, and `scripts/install-plugin.mjs` installs the complete bundle into `~/.gemini/config/plugins/dialog-outline/`.
+**Architecture:** Single TypeScript repository (`dialog-outline/`) with shared types across four clean units: pure state reducer (`src/store/board-store.ts`), atomic JSON persistence (`src/store/persistence.ts`), lifecycle sync hook (`src/hook/sync-hook.ts`), MCP server (`src/server/mcp-server.ts`), and single-file React MCP App UI (`src/ui/`). `esbuild` bundles `dist/server.mjs` and `dist/sync-hook.mjs` with zero runtime `node_modules`, Vite + `vite-plugin-singlefile` bundles `dist/app.html`, and `scripts/install-plugin.mjs` installs the complete bundle into `~/.gemini/config/plugins/dialog-outline/`.
 
 **Tech Stack:** TypeScript 5, Node.js 24, `@modelcontextprotocol/sdk` (`^1.32.3`), `@modelcontextprotocol/ext-apps` (`^1.7.5`), `zod` (`^4.0.0`), React 19, Vite 8 + `@vitejs/plugin-react` + `vite-plugin-singlefile`, `esbuild`, Vitest 5.
 

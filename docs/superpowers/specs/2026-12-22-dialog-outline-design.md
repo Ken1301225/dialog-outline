@@ -2,7 +2,7 @@
 
 Date: 2026-12-22
 Status: Approved Design (Pending Spec Review)
-Source Repo: `/home/ken/.gemini/antigravity/scratch/dialog-outline`
+Source Repo: `dialog-outline`
 Installed Plugin Path: `~/.gemini/config/plugins/dialog-outline`
 
 ## 1. Problem & Purpose
@@ -37,7 +37,7 @@ GOAL cards automatically fold when a new idea starts or when discussion on an id
 
 The plugin uses a single TypeScript codebase so the MCP server, persistence store, hook script, and React side-pane UI share strict data types.
 
-### Source Repository Layout (`/home/ken/.gemini/antigravity/scratch/dialog-outline`)
+### Source Repository Layout (`dialog-outline/`)
 ```text
 dialog-outline/
 ├── docs/superpowers/specs/
