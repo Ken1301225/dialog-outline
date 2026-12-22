@@ -1,0 +1,156 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { handleHookEvent } from '../src/hook/sync-hook.js';
+import { createDialogOutlineServer, UI_RESOURCE_URI } from '../src/server/mcp-server.js';
+import type { BoardPayload } from '../src/shared/types.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dialog-outline-mcp-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+async function connectTestPair(dataDir: string, htmlPath: string) {
+  const server = createDialogOutlineServer({ dataDir, htmlPath });
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return { server, client };
+}
+
+describe('Dialog Outline MCP Server', () => {
+  it('registers expected tool metadata (aux_pane only, app-only visibility) and UI resource', async () => {
+    const dir = makeTempDir();
+    const htmlPath = path.join(dir, 'app.html');
+    fs.writeFileSync(htmlPath, '<!doctype html><html><body>Dialog Outline Test</body></html>');
+
+    const { client } = await connectTestPair(dir, htmlPath);
+    const { tools } = await client.listTools();
+
+    const syncTool = tools.find((t) => t.name === 'dialog_outline_sync');
+    expect(syncTool).toBeDefined();
+    expect(syncTool?._meta).toEqual({
+      ui: { resourceUri: UI_RESOURCE_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [{ type: 'aux_pane', title: 'Dialog Outline' }],
+      },
+    });
+
+    const readTool = tools.find((t) => t.name === 'dialog_outline_read');
+    expect(readTool).toBeDefined();
+    expect(readTool?._meta).toBeUndefined();
+
+    const uiGetState = tools.find((t) => t.name === 'ui_get_state');
+    expect(uiGetState?._meta).toEqual({ ui: { visibility: ['app'] } });
+
+    const uiMutate = tools.find((t) => t.name === 'ui_mutate');
+    expect(uiMutate?._meta).toEqual({ ui: { visibility: ['app'] } });
+
+    const res = await client.readResource({ uri: UI_RESOURCE_URI });
+    expect(res.contents[0]).toMatchObject({
+      uri: UI_RESOURCE_URI,
+      mimeType: 'text/html;profile=mcp-app',
+    });
+    expect('text' in res.contents[0]! ? res.contents[0].text : '').toContain('Dialog Outline Test');
+
+    await client.close();
+  });
+
+  it('handles empty {} entrypoint call cleanly and runs full agent -> UI -> hook round-trip', async () => {
+    const dir = makeTempDir();
+    const htmlPath = path.join(dir, 'app.html');
+    fs.writeFileSync(htmlPath, '<!doctype html><html><body>OK</body></html>');
+
+    // Simulate SessionStart recording the active conversation
+    handleHookEvent({ hookEventName: 'SessionStart', conversationId: 'conv-e2e' }, dir);
+
+    const { client } = await connectTestPair(dir, htmlPath);
+
+    // 1. Manual "+" launch passes {}
+    const emptyOpen = await client.callTool({ name: 'dialog_outline_sync', arguments: {} });
+    expect(emptyOpen.isError).toBeFalsy();
+    const openPayload = emptyOpen.structuredContent as BoardPayload;
+    expect(openPayload.board.conversationId).toBe('conv-e2e');
+    expect(openPayload.board.goals).toEqual([]);
+
+    // 2. Agent creates a GOAL and adds TODO, CONFIRM, FORK
+    const synced = await client.callTool({
+      name: 'dialog_outline_sync',
+      arguments: {
+        conversationId: 'conv-e2e',
+        operations: [
+          { type: 'start_goal', title: 'Side-pane plugin' },
+          {
+            type: 'add_items',
+            todos: ['Check CSP rules'],
+            confirms: ['Side pane only'],
+            forks: ['Keyboard shortcuts'],
+          },
+        ],
+      },
+    });
+    expect(synced.isError).toBeFalsy();
+    const syncedPayload = synced.structuredContent as BoardPayload;
+    expect(syncedPayload.board.goals).toHaveLength(1);
+    expect(syncedPayload.board.activeGoalId).toBe('g1');
+
+    // 3. User mutates in UI: check TODO and promote FORK into new active GOAL
+    await client.callTool({
+      name: 'ui_mutate',
+      arguments: {
+        conversationId: 'conv-e2e',
+        action: { type: 'toggle_todo', goalId: 'g1', itemId: 't1', done: true },
+      },
+    });
+    const promoted = await client.callTool({
+      name: 'ui_mutate',
+      arguments: {
+        conversationId: 'conv-e2e',
+        action: { type: 'promote_fork', goalId: 'g1', forkId: 'f1' },
+      },
+    });
+    const promotedPayload = promoted.structuredContent as BoardPayload;
+    expect(promotedPayload.board.goals).toHaveLength(2);
+    expect(promotedPayload.board.goals[0]?.folded).toBe(true);
+    expect(promotedPayload.board.goals[1]).toMatchObject({
+      id: 'g2',
+      title: 'Keyboard shortcuts',
+      folded: false,
+      parentGoalId: 'g1',
+      originForkId: 'f1',
+    });
+
+    // 4. Next turn PreInvocation hook detects user's manual edits
+    const hookOut = handleHookEvent(
+      { hookEventName: 'PreInvocation', conversationId: 'conv-e2e', invocationNum: 0 },
+      dir,
+    );
+    expect(hookOut.injectSteps).toHaveLength(1);
+    const msg = hookOut.injectSteps?.[0]?.systemMessage.systemMessage ?? '';
+    expect(msg).toContain('Checked TODO t1');
+    expect(msg).toContain('Promoted FORK f1 into active GOAL g2');
+
+    // 5. Agent reads updated board cleanly
+    const readRes = await client.callTool({
+      name: 'dialog_outline_read',
+      arguments: { conversationId: 'conv-e2e' },
+    });
+    const textContent = (readRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? '';
+    expect(textContent).toContain('[g2] Keyboard shortcuts (active, open, from g1/f1)');
+
+    await client.close();
+  });
+});

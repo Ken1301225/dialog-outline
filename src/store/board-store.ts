@@ -542,9 +542,7 @@ export function applyUiAction(
       const fork = goal.forks.find((f) => f.id === action.forkId);
       if (!fork) throw new Error(`FORK "${action.forkId}" not found.`);
       fork.status = fork.status === 'dismissed' ? 'open' : 'dismissed';
-      if (fork.status !== 'promoted') {
-        delete fork.promotedGoalId;
-      }
+      delete fork.promotedGoalId;
       fork.updatedAt = now;
       goal.updatedAt = now;
       recordUserChange(
