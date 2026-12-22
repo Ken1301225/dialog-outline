@@ -1,0 +1,12 @@
+{
+  "name": "dialog-outline",
+  "displayName": "Dialog Outline",
+  "version": "1.0.0",
+  "description": "Live side-pane outline for planning and design chats, organizing GOAL, TODO, CONFIRM, and FORK threads with auto-folding cards.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Let's design a feature together and track GOAL, TODO, CONFIRM, and FORK in Dialog Outline",
+    "Open Dialog Outline to review our current design decisions and open TODOs",
+    "Brainstorm architecture options and capture alternative branches as FORKs"
+  ]
+}

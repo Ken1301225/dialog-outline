@@ -1,0 +1,19 @@
+# Dialog Outline Tracking Rules
+
+You have access to the **Dialog Outline** side-pane MCP app (`dialog-outline_outline` server, tools `dialog_outline_sync` and `dialog_outline_read`) to help organize planning and design conversations into collapsible **GOAL** cards with **TODO**, **CONFIRM**, and **FORK** items.
+
+## When to stay quiet
+- Do **not** call `dialog_outline_sync` for simple one-off questions, quick factual lookups, greetings, or straightforward single-step fixes.
+
+## When to track automatically
+- Activate automatically whenever the user is brainstorming, planning a feature, designing architecture, comparing trade-offs, or working through a multi-part idea — or whenever the user explicitly asks to open or update the outline.
+
+## How to update cleanly
+- Always pass your current `conversationId` (from `<user_information>`) and apply **incremental `operations`** in at most one `dialog_outline_sync` call per turn when something meaningful changed:
+  - **GOAL (`start_goal`)**: Start a new GOAL card when a new topic or design idea begins (this automatically folds older cards). Keep the title short and specific.
+  - **TODO (`add_items.todos`)**: Capture open questions, edge cases, or checks discovered that should be verified in the following chat. Keep each item to one concise line.
+  - **CONFIRM (`add_items.confirms`)**: Record clear consensus decisions once agreed. When a TODO is resolved, mark it `done: true` with `update_item` and add the agreed decision to `confirms`.
+  - **FORK (`add_items.forks`)**: Record concurrent ideas, tangents, or alternative branches worth revisiting later without derailing the current GOAL. Use `promote_fork` when pivoting to explore a fork as its own active GOAL.
+  - **Finish (`update_goal` with `status: "done"`)**: Mark a GOAL `done` once discussion on it concludes (this automatically folds it).
+- Never rewrite or clobber existing items; update incrementally using the IDs returned by `dialog_outline_sync` or `dialog_outline_read`.
+- When a `[Dialog Outline]` system notice tells you the user edited the side pane (e.g. checked a TODO, added an item, or promoted a FORK), respect those edits in your reply and subsequent updates.

@@ -4,15 +4,15 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 import path from 'node:path';
 
 export default defineConfig({
-  root: path.resolve(__dirname, 'src/ui'),
+  root: path.resolve(import.meta.dirname, 'src/ui'),
   plugins: [react(), viteSingleFile()],
   build: {
-    outDir: path.resolve(__dirname, 'dist'),
+    outDir: path.resolve(import.meta.dirname, 'dist'),
     emptyOutDir: false,
     cssCodeSplit: false,
     assetsInlineLimit: 100_000_000,
     rollupOptions: {
-      input: path.resolve(__dirname, 'src/ui/app.html'),
+      input: path.resolve(import.meta.dirname, 'src/ui/app.html'),
     },
   },
 });
