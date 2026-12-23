@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeDropIndex } from '../src/shared/reorder.js';
 import {
   applyAgentOperations,
   applyUiAction,
@@ -346,5 +347,115 @@ describe('board-store', () => {
       status: 'done',
       folded: false,
     });
+  });
+
+  it('inserts new items at a specified rank with add_items.insertAt while preserving order', () => {
+    let board = createEmptyBoard('conv-1', T1);
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'start_goal', title: 'Ranked planning' },
+        {
+          type: 'add_items',
+          todos: ['Low priority check', 'Final polish'],
+          confirms: ['Baseline decision'],
+          forks: ['Minor fork'],
+        },
+        // Insert high-priority items at top (index 0)
+        {
+          type: 'add_items',
+          insertAt: 0,
+          todos: ['Urgent blocker 1', 'Urgent blocker 2'],
+          confirms: ['Core foundation'],
+          forks: ['Major alternative'],
+        },
+        // Insert one item in the middle (index 2)
+        {
+          type: 'add_items',
+          insertAt: 2,
+          todos: ['Mid-priority check'],
+        },
+      ],
+      T2,
+    );
+
+    const g1 = board.goals[0]!;
+    expect(g1.todos.map((t) => t.text)).toEqual([
+      'Urgent blocker 1',
+      'Urgent blocker 2',
+      'Mid-priority check',
+      'Low priority check',
+      'Final polish',
+    ]);
+    expect(g1.confirms.map((c) => c.text)).toEqual(['Core foundation', 'Baseline decision']);
+    expect(g1.forks.map((f) => f.text)).toEqual(['Major alternative', 'Minor fork']);
+  });
+
+  it('reorders todo, confirm, and fork items via UI and agent actions and records user change', () => {
+    let board = createEmptyBoard('conv-1', T1);
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'start_goal', title: 'Rerank test' },
+        {
+          type: 'add_items',
+          todos: ['First', 'Second', 'Third'],
+          confirms: ['C1', 'C2'],
+          forks: ['F1', 'F2', 'F3'],
+        },
+      ],
+      T1,
+    );
+
+    // Move third TODO (t3) to top via UI
+    board = applyUiAction(
+      board,
+      { type: 'reorder_item', goalId: 'g1', kind: 'todo', itemId: 't3', toIndex: 0 },
+      T2,
+    );
+    expect(board.goals[0]?.todos.map((t) => t.id)).toEqual(['t3', 't1', 't2']);
+    expect(board.pendingUserChanges.at(-1)?.summary).toContain('Moved TODO t3');
+    expect(board.pendingUserChanges.at(-1)?.summary).toContain('#1');
+
+    // No-op reorder (same index) does not bump revision or add pendingUserChanges
+    const revBeforeNoOp = board.revision;
+    const changesBeforeNoOp = board.pendingUserChanges.length;
+    board = applyUiAction(
+      board,
+      { type: 'reorder_item', goalId: 'g1', kind: 'todo', itemId: 't3', toIndex: 0 },
+      T2,
+    );
+    expect(board.revision).toBe(revBeforeNoOp);
+    expect(board.pendingUserChanges).toHaveLength(changesBeforeNoOp);
+
+    // Reorder confirm and fork via agent operations (clamping out-of-range toIndex)
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'reorder_item', kind: 'confirm', itemId: 'c2', toIndex: 0 },
+        { type: 'reorder_item', kind: 'fork', itemId: 'f1', toIndex: 99 },
+      ],
+      T3,
+    );
+    expect(board.goals[0]?.confirms.map((c) => c.id)).toEqual(['c2', 'c1']);
+    expect(board.goals[0]?.forks.map((f) => f.id)).toEqual(['f2', 'f3', 'f1']);
+
+    expect(() =>
+      applyUiAction(
+        board,
+        { type: 'reorder_item', goalId: 'g1', kind: 'todo', itemId: 'missing', toIndex: 0 },
+        T3,
+      ),
+    ).toThrow(/not found/i);
+  });
+
+  it('computes drag-and-drop target index accurately for before/after placements', () => {
+    // [0:A, 1:B, 2:C, 3:D]
+    expect(computeDropIndex(3, 1, 'before')).toBe(1); // D before B -> [A,D,B,C]
+    expect(computeDropIndex(3, 1, 'after')).toBe(2); // D after B -> [A,B,D,C]
+    expect(computeDropIndex(0, 2, 'after')).toBe(2); // A after C -> [B,C,A,D]
+    expect(computeDropIndex(0, 1, 'before')).toBe(0); // A before B -> no-op (0)
+    expect(computeDropIndex(1, 0, 'before')).toBe(0); // B before A -> [B,A,C,D]
+    expect(computeDropIndex(2, 3, 'after')).toBe(3); // C after D -> [A,B,D,C]
   });
 });

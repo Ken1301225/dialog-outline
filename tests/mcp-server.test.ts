@@ -190,6 +190,43 @@ describe('Dialog Outline MCP Server', () => {
     expect(finalText).toContain('Extra decision');
     expect(finalText).not.toContain('[g3]');
 
+    // 8. Rank-aware add_items (insertAt: 0) + UI reorder_item + hook notification
+    const rankedRes = await client.callTool({
+      name: 'dialog_outline_sync',
+      arguments: {
+        conversationId: 'conv-e2e',
+        operations: [
+          { type: 'add_items', goalId: 'g1', insertAt: 0, todos: ['Discuss first'] },
+          { type: 'add_items', goalId: 'g1', todos: ['Discuss later'] },
+        ],
+      },
+    });
+    expect(rankedRes.isError).toBeFalsy();
+    const rankedPayload = rankedRes.structuredContent as BoardPayload;
+    const todoTexts = rankedPayload.board.goals[0]?.todos.map((t) => t.text) ?? [];
+    expect(todoTexts[0]).toBe('Discuss first');
+    expect(todoTexts[todoTexts.length - 1]).toBe('Discuss later');
+
+    const laterTodoId = rankedPayload.board.goals[0]!.todos.at(-1)!.id;
+    const reorderedRes = await client.callTool({
+      name: 'ui_mutate',
+      arguments: {
+        conversationId: 'conv-e2e',
+        action: { type: 'reorder_item', goalId: 'g1', kind: 'todo', itemId: laterTodoId, toIndex: 0 },
+      },
+    });
+    expect(reorderedRes.isError).toBeFalsy();
+    const reorderedPayload = reorderedRes.structuredContent as BoardPayload;
+    expect(reorderedPayload.board.goals[0]?.todos[0]?.id).toBe(laterTodoId);
+
+    const rerankHook = handleHookEvent(
+      { hookEventName: 'PreInvocation', conversationId: 'conv-e2e', invocationNum: 0 },
+      dir,
+    );
+    expect(rerankHook.injectSteps?.[0]?.systemMessage.systemMessage).toContain(
+      `Moved TODO ${laterTodoId}`,
+    );
+
     await client.close();
   });
 });

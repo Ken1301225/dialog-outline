@@ -91,12 +91,20 @@ function createGoalCard(
   return card;
 }
 
+function clampInsertIndex(index: number | undefined, length: number): number {
+  if (index === undefined || Number.isNaN(index)) {
+    return length;
+  }
+  return Math.max(0, Math.min(Math.trunc(index), length));
+}
+
 function addItemToGoal(
   board: ConversationBoard,
   goal: GoalCard,
   kind: ItemKind,
   rawText: string,
   now: string,
+  insertIndex?: number,
 ): { added: boolean; id?: string; text: string } {
   const text = normalizeText(rawText);
   if (!text) {
@@ -109,7 +117,8 @@ function addItemToGoal(
       return { added: false, text };
     }
     const id = `t${board.nextIds.todo++}`;
-    goal.todos.push({ id, text, done: false, updatedAt: now });
+    const pos = clampInsertIndex(insertIndex, goal.todos.length);
+    goal.todos.splice(pos, 0, { id, text, done: false, updatedAt: now });
     goal.updatedAt = now;
     return { added: true, id, text };
   }
@@ -119,7 +128,8 @@ function addItemToGoal(
       return { added: false, text };
     }
     const id = `c${board.nextIds.confirm++}`;
-    goal.confirms.push({ id, text, updatedAt: now });
+    const pos = clampInsertIndex(insertIndex, goal.confirms.length);
+    goal.confirms.splice(pos, 0, { id, text, updatedAt: now });
     goal.updatedAt = now;
     return { added: true, id, text };
   }
@@ -128,9 +138,38 @@ function addItemToGoal(
     return { added: false, text };
   }
   const id = `f${board.nextIds.fork++}`;
-  goal.forks.push({ id, text, status: 'open', updatedAt: now });
+  const pos = clampInsertIndex(insertIndex, goal.forks.length);
+  goal.forks.splice(pos, 0, { id, text, status: 'open', updatedAt: now });
   goal.updatedAt = now;
   return { added: true, id, text };
+}
+
+function reorderItemInternal(
+  goal: GoalCard,
+  kind: ItemKind,
+  itemId: string,
+  toIndex: number,
+  now: string,
+): { moved: boolean; fromIndex: number; toIndex: number; text: string } {
+  const list: Array<{ id: string; text: string; updatedAt: string }> =
+    kind === 'todo' ? goal.todos : kind === 'confirm' ? goal.confirms : goal.forks;
+  const fromIndex = list.findIndex((item) => item.id === itemId);
+  if (fromIndex === -1) {
+    throw new Error(`${kind.toUpperCase()} "${itemId}" not found in GOAL "${goal.id}".`);
+  }
+  const maxIndex = Math.max(0, list.length - 1);
+  const clampedTarget = Math.max(0, Math.min(Math.trunc(toIndex), maxIndex));
+  const targetItem = list[fromIndex]!;
+  if (fromIndex === clampedTarget) {
+    return { moved: false, fromIndex, toIndex: clampedTarget, text: targetItem.text };
+  }
+  const [removed] = list.splice(fromIndex, 1);
+  if (removed) {
+    removed.updatedAt = now;
+    list.splice(clampedTarget, 0, removed);
+  }
+  goal.updatedAt = now;
+  return { moved: true, fromIndex, toIndex: clampedTarget, text: targetItem.text };
 }
 
 function promoteForkInternal(
@@ -355,14 +394,23 @@ function applySingleAgentOperation(
 
     case 'add_items': {
       const goal = resolveTargetGoal(board, op.goalId);
+      let todoOffset = 0;
       for (const text of op.todos ?? []) {
-        addItemToGoal(board, goal, 'todo', text, now);
+        const idx = op.insertAt !== undefined ? op.insertAt + todoOffset : undefined;
+        const res = addItemToGoal(board, goal, 'todo', text, now, idx);
+        if (res.added) todoOffset += 1;
       }
+      let confirmOffset = 0;
       for (const text of op.confirms ?? []) {
-        addItemToGoal(board, goal, 'confirm', text, now);
+        const idx = op.insertAt !== undefined ? op.insertAt + confirmOffset : undefined;
+        const res = addItemToGoal(board, goal, 'confirm', text, now, idx);
+        if (res.added) confirmOffset += 1;
       }
+      let forkOffset = 0;
       for (const text of op.forks ?? []) {
-        addItemToGoal(board, goal, 'fork', text, now);
+        const idx = op.insertAt !== undefined ? op.insertAt + forkOffset : undefined;
+        const res = addItemToGoal(board, goal, 'fork', text, now, idx);
+        if (res.added) forkOffset += 1;
       }
       return;
     }
@@ -435,6 +483,12 @@ function applySingleAgentOperation(
 
     case 'merge_goals': {
       mergeGoalsInternal(board, op.sourceGoalId, op.targetGoalId, now, op.mergedTitle);
+      return;
+    }
+
+    case 'reorder_item': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      reorderItemInternal(goal, op.kind, op.itemId, op.toIndex, now);
       return;
     }
   }
@@ -716,6 +770,19 @@ export function applyUiAction(
         `Merged GOAL ${action.sourceGoalId} ("${sourceTitle}") into GOAL ${targetGoal.id} ("${targetGoal.title}")`,
         now,
       );
+      return next;
+    }
+
+    case 'reorder_item': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const res = reorderItemInternal(goal, action.kind, action.itemId, action.toIndex, now);
+      if (res.moved) {
+        recordUserChange(
+          next,
+          `Moved ${action.kind.toUpperCase()} ${action.itemId} ("${res.text}") to #${res.toIndex + 1} in GOAL ${goal.id}`,
+          now,
+        );
+      }
       return next;
     }
   }

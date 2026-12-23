@@ -13,6 +13,7 @@ Each design topic appears as a **GOAL** card organized into three sections:
 - **Auto-track planning, stay quiet on Q&A**: Bundled `rules/AGENTS.md` updates the outline during brainstorming, architecture, and design chats while staying out of the way on quick one-off questions.
 - **Full manual editing + chat integration**:
   - Double-click any GOAL title or item to edit inline.
+  - Rerank **TODO**, **CONFIRM**, and **FORK** items by drag-and-drop, stacked `▲`/`▼` buttons (`Shift+click` for top/bottom), or one-click **`⤒` Move to top** — and the assistant ranks new items by discussion priority (`insertAt`) before inserting them.
   - Check off TODOs, promote a resolved TODO straight into **CONFIRM** (`→✓`), or click **`💬`** to discuss a TODO in chat.
   - Branch any **FORK** into its own active **GOAL** (`↗` Branch & Discuss, or quiet `↳` Branch) while automatically folding the parent card and preserving parent/child links.
   - Merge two overlapping **GOAL** cards into one (via the card's Merge button or assistant `merge_goals`), deduplicating TODO, CONFIRM, and FORK items and updating branch links.

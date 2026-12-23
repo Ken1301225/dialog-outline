@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { computeDropIndex, type DropPlacement } from '../../shared/reorder.js';
 import type { ConfirmItem, ForkItem, GoalCard, ItemKind, TodoItem, UiAction } from '../../shared/types.js';
 import { InlineEdit } from './InlineEdit.js';
 
@@ -47,14 +48,21 @@ export function ItemSection({
   onToggleAttach,
 }: ItemSectionProps) {
   const [draft, setDraft] = useState('');
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ itemId: string; placement: DropPlacement } | null>(
+    null,
+  );
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const meta = SECTION_META[kind];
 
-  const itemsCount =
+  const sectionIds =
     kind === 'todo'
-      ? goal.todos.length
+      ? goal.todos.map((t) => t.id)
       : kind === 'confirm'
-        ? goal.confirms.length
-        : goal.forks.length;
+        ? goal.confirms.map((c) => c.id)
+        : goal.forks.map((f) => f.id);
+  const itemsCount = sectionIds.length;
+  const canReorder = itemsCount > 1;
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,6 +70,16 @@ export function ItemSection({
     if (!trimmed) return;
     setDraft('');
     await onMutate({ type: 'add_item', goalId: goal.id, kind, text: trimmed });
+  };
+
+  const handleReorder = (itemId: string, toIndex: number) => {
+    void onMutate({
+      type: 'reorder_item',
+      goalId: goal.id,
+      kind,
+      itemId,
+      toIndex,
+    });
   };
 
   const makeAttachRef = (itemId: string, itemText: string): AttachedItemRef => {
@@ -73,12 +91,173 @@ export function ItemSection({
     };
   };
 
-  const renderTodoRow = (todo: TodoItem) => {
+  const getRowClassName = (itemId: string, isAttached: boolean): string => {
+    const classes = ['item-row'];
+    if (isAttached) classes.push('is-attached');
+    if (draggingId === itemId) classes.push('is-dragging');
+    if (dropTarget && dropTarget.itemId === itemId && draggingId !== itemId) {
+      classes.push(dropTarget.placement === 'before' ? 'drop-before' : 'drop-after');
+    }
+    return classes.join(' ');
+  };
+
+  const getDragProps = (itemId: string, index: number) => {
+    const draggable = canReorder && editingItemId !== itemId;
+    return {
+      draggable,
+      onDragStart: (e: React.DragEvent<HTMLLIElement>) => {
+        if (!draggable) {
+          e.preventDefault();
+          return;
+        }
+        setDraggingId(itemId);
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', `${goal.id}:${kind}:${itemId}`);
+      },
+      onDragOver: (e: React.DragEvent<HTMLLIElement>) => {
+        if (!draggingId) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (draggingId === itemId) {
+          if (dropTarget) setDropTarget(null);
+          return;
+        }
+        const rect = e.currentTarget.getBoundingClientRect();
+        const placement: DropPlacement =
+          e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+        if (
+          !dropTarget ||
+          dropTarget.itemId !== itemId ||
+          dropTarget.placement !== placement
+        ) {
+          setDropTarget({ itemId, placement });
+        }
+      },
+      onDragLeave: (e: React.DragEvent<HTMLLIElement>) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDropTarget((prev) => (prev?.itemId === itemId ? null : prev));
+        }
+      },
+      onDrop: (e: React.DragEvent<HTMLLIElement>) => {
+        if (!draggingId) return;
+        e.preventDefault();
+        const fromIndex = sectionIds.indexOf(draggingId);
+        const rect = e.currentTarget.getBoundingClientRect();
+        const placement: DropPlacement =
+          dropTarget?.itemId === itemId
+            ? dropTarget.placement
+            : e.clientY - rect.top < rect.height / 2
+              ? 'before'
+              : 'after';
+        const movedId = draggingId;
+        setDraggingId(null);
+        setDropTarget(null);
+        if (fromIndex === -1 || movedId === itemId) return;
+        const toIndex = computeDropIndex(fromIndex, index, placement);
+        if (toIndex !== fromIndex) {
+          handleReorder(movedId, toIndex);
+        }
+      },
+      onDragEnd: () => {
+        setDraggingId(null);
+        setDropTarget(null);
+      },
+    };
+  };
+
+  const renderDragGrip = () => {
+    if (!canReorder) return null;
+    return (
+      <span className="drag-grip" title="Drag to rerank" aria-hidden="true">
+        <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor">
+          <circle cx="2" cy="2" r="1.1" />
+          <circle cx="6" cy="2" r="1.1" />
+          <circle cx="2" cy="6" r="1.1" />
+          <circle cx="6" cy="6" r="1.1" />
+          <circle cx="2" cy="10" r="1.1" />
+          <circle cx="6" cy="10" r="1.1" />
+        </svg>
+      </span>
+    );
+  };
+
+  const renderReorderControls = (itemId: string, index: number) => {
+    if (!canReorder) return null;
+    const kindLabel = kind.toUpperCase();
+    return (
+      <>
+        {index >= 2 && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={`Move ${kindLabel} to top (#1)`}
+            aria-label={`Move ${kindLabel} to top`}
+            onClick={() => handleReorder(itemId, 0)}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M3.5 3.5h9M8 13V6M5 8.5L8 5.5l3 3"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        )}
+        <span className="reorder-stepper">
+          <button
+            type="button"
+            className="step-btn"
+            disabled={index === 0}
+            title="Move up (Shift+click: top)"
+            aria-label={`Move ${kindLabel} up`}
+            onClick={(e) => handleReorder(itemId, e.shiftKey ? 0 : index - 1)}
+          >
+            <svg width="9" height="7" viewBox="0 0 10 8" fill="none">
+              <path
+                d="M2 6l3-3.5L8 6"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="step-btn"
+            disabled={index === itemsCount - 1}
+            title="Move down (Shift+click: bottom)"
+            aria-label={`Move ${kindLabel} down`}
+            onClick={(e) => handleReorder(itemId, e.shiftKey ? itemsCount - 1 : index + 1)}
+          >
+            <svg width="9" height="7" viewBox="0 0 10 8" fill="none">
+              <path
+                d="M2 2l3 3.5L8 2"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        </span>
+      </>
+    );
+  };
+
+  const renderTodoRow = (todo: TodoItem, index: number) => {
     const attachRef = makeAttachRef(todo.id, todo.text);
     const isAttached = attachedKeys.has(attachRef.key);
 
     return (
-      <li key={todo.id} className={`item-row${isAttached ? ' is-attached' : ''}`}>
+      <li
+        key={todo.id}
+        className={getRowClassName(todo.id, isAttached)}
+        {...getDragProps(todo.id, index)}
+      >
+        {renderDragGrip()}
         <span className="item-leading">
           <input
             type="checkbox"
@@ -99,6 +278,7 @@ export function ItemSection({
           <InlineEdit
             value={todo.text}
             className={`item-text${todo.done ? ' is-done' : ''}`}
+            onEditingChange={(ed) => setEditingItemId(ed ? todo.id : null)}
             onSave={(next) =>
               void onMutate({
                 type: 'update_item',
@@ -111,6 +291,7 @@ export function ItemSection({
           />
         </div>
         <div className="item-actions">
+          {renderReorderControls(todo.id, index)}
           <button
             type="button"
             className="icon-btn success"
@@ -198,12 +379,17 @@ export function ItemSection({
     );
   };
 
-  const renderConfirmRow = (confirm: ConfirmItem) => {
+  const renderConfirmRow = (confirm: ConfirmItem, index: number) => {
     const attachRef = makeAttachRef(confirm.id, confirm.text);
     const isAttached = attachedKeys.has(attachRef.key);
 
     return (
-      <li key={confirm.id} className={`item-row${isAttached ? ' is-attached' : ''}`}>
+      <li
+        key={confirm.id}
+        className={getRowClassName(confirm.id, isAttached)}
+        {...getDragProps(confirm.id, index)}
+      >
+        {renderDragGrip()}
         <span className="item-leading confirm-bullet" aria-hidden="true">
           ✓
         </span>
@@ -211,6 +397,7 @@ export function ItemSection({
           <InlineEdit
             value={confirm.text}
             className="item-text"
+            onEditingChange={(ed) => setEditingItemId(ed ? confirm.id : null)}
             onSave={(next) =>
               void onMutate({
                 type: 'update_item',
@@ -223,6 +410,7 @@ export function ItemSection({
           />
         </div>
         <div className="item-actions">
+          {renderReorderControls(confirm.id, index)}
           {canUpdateContext && (
             <button
               type="button"
@@ -269,7 +457,7 @@ export function ItemSection({
     );
   };
 
-  const renderForkRow = (fork: ForkItem) => {
+  const renderForkRow = (fork: ForkItem, index: number) => {
     const attachRef = makeAttachRef(fork.id, fork.text);
     const isAttached = attachedKeys.has(attachRef.key);
     const promotedGoal = fork.promotedGoalId
@@ -277,7 +465,12 @@ export function ItemSection({
       : undefined;
 
     return (
-      <li key={fork.id} className={`item-row${isAttached ? ' is-attached' : ''}`}>
+      <li
+        key={fork.id}
+        className={getRowClassName(fork.id, isAttached)}
+        {...getDragProps(fork.id, index)}
+      >
+        {renderDragGrip()}
         <span className="item-leading fork-bullet" aria-hidden="true">
           ⑂
         </span>
@@ -285,6 +478,7 @@ export function ItemSection({
           <InlineEdit
             value={fork.text}
             className={`item-text${fork.status === 'dismissed' ? ' is-dismissed' : ''}`}
+            onEditingChange={(ed) => setEditingItemId(ed ? fork.id : null)}
             onSave={(next) =>
               void onMutate({
                 type: 'update_item',
@@ -306,6 +500,7 @@ export function ItemSection({
           )}
         </div>
         <div className="item-actions">
+          {renderReorderControls(fork.id, index)}
           {fork.status !== 'promoted' && canSendMessage && (
             <button
               type="button"

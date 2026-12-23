@@ -5,6 +5,7 @@ interface InlineEditProps {
   className?: string;
   onSave: (nextValue: string) => void;
   stopClickPropagation?: boolean;
+  onEditingChange?: (editing: boolean) => void;
 }
 
 export function InlineEdit({
@@ -12,10 +13,16 @@ export function InlineEdit({
   className,
   onSave,
   stopClickPropagation = false,
+  onEditingChange,
 }: InlineEditProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const setEditingState = (next: boolean) => {
+    setEditing(next);
+    onEditingChange?.(next);
+  };
 
   useEffect(() => {
     setDraft(value);
@@ -30,7 +37,7 @@ export function InlineEdit({
 
   const commit = () => {
     const trimmed = draft.trim();
-    setEditing(false);
+    setEditingState(false);
     if (trimmed && trimmed !== value) {
       onSave(trimmed);
     } else {
@@ -54,7 +61,7 @@ export function InlineEdit({
           } else if (e.key === 'Escape') {
             e.preventDefault();
             setDraft(value);
-            setEditing(false);
+            setEditingState(false);
           }
         }}
       />
@@ -72,7 +79,7 @@ export function InlineEdit({
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        setEditing(true);
+        setEditingState(true);
       }}
     >
       {value}

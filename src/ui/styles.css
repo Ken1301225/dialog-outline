@@ -551,12 +551,13 @@ body,
 }
 
 .item-row {
+  position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 5px;
   padding: 4px 5px;
   border-radius: var(--do-radius-sm);
-  transition: background-color 0.1s ease;
+  transition: background-color 0.1s ease, opacity 0.1s ease;
 }
 
 .item-row:hover {
@@ -565,6 +566,76 @@ body,
 
 .item-row.is-attached {
   background: var(--do-fork-bg);
+}
+
+.item-row.is-dragging {
+  opacity: 0.4;
+}
+
+.item-row.drop-before {
+  box-shadow: inset 0 2px 0 0 var(--do-ring);
+}
+
+.item-row.drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--do-ring);
+}
+
+.drag-grip {
+  flex-shrink: 0;
+  width: 10px;
+  margin-top: 3px;
+  color: var(--do-text-faint);
+  opacity: 0.35;
+  cursor: grab;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.1s ease, color 0.1s ease;
+}
+
+.item-row:hover .drag-grip,
+.item-row:focus-within .drag-grip {
+  opacity: 0.9;
+  color: var(--do-text-muted);
+}
+
+.item-row.is-dragging .drag-grip {
+  cursor: grabbing;
+}
+
+.reorder-stepper {
+  display: inline-flex;
+  flex-direction: column;
+  width: 16px;
+  height: 22px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.step-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--do-text-muted);
+  width: 16px;
+  height: 10px;
+  padding: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.step-btn:hover:not(:disabled) {
+  background: var(--do-bg-hover);
+  color: var(--do-text);
+}
+
+.step-btn:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
 }
 
 .item-leading {

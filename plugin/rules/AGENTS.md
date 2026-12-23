@@ -11,10 +11,14 @@ You have access to the **Dialog Outline** side-pane MCP app (`dialog-outline_out
 ## How to update cleanly
 - Always pass your current `conversationId` (from `<user_information>`) and apply **incremental `operations`** in at most one `dialog_outline_sync` call per turn when something meaningful changed:
   - **GOAL (`start_goal`)**: Start a new GOAL card when a new topic or design idea begins (this automatically folds older cards). Keep the title short and specific.
+  - **Rank before adding (`insertAt` & `reorder_item`)**: Each section (`TODO`, `CONFIRM`, `FORK`) is ordered by **discussion priority (top = discuss / decide first)**. Before calling `add_items`, evaluate where each new item ranks relative to existing items instead of always appending at the bottom:
+    - Set `insertAt: 0` (or the exact 0-based index) when adding blocking questions, urgent checks, foundational consensus decisions, or high-impact forks that should be addressed earlier.
+    - Omit `insertAt` only when the item belongs after existing items.
+    - Use `reorder_item` (`kind`, `itemId`, `toIndex`) whenever priorities shift during discussion.
   - **TODO (`add_items.todos`)**: Capture open questions, edge cases, or checks discovered that should be verified in the following chat. Keep each item to one concise line.
   - **CONFIRM (`add_items.confirms`)**: Record clear consensus decisions once agreed. When a TODO is resolved, mark it `done: true` with `update_item` and add the agreed decision to `confirms`.
   - **FORK (`add_items.forks`)**: Record concurrent ideas, tangents, or alternative branches worth revisiting later without derailing the current GOAL. Use `promote_fork` when pivoting to explore a fork as its own active GOAL.
   - **Merge (`merge_goals`)**: Combine two overlapping or converging GOAL cards (`sourceGoalId` into `targetGoalId`, optional `mergedTitle`) to deduplicate their TODO, CONFIRM, and FORK items into a single unified GOAL.
   - **Finish (`update_goal` with `status: "done"`)**: Mark a GOAL `done` once discussion on it concludes (this automatically folds it).
 - Never rewrite or clobber existing items; update incrementally using the IDs returned by `dialog_outline_sync` or `dialog_outline_read`.
-- When a `[Dialog Outline]` system notice tells you the user edited the side pane (e.g. checked a TODO, added an item, or promoted a FORK), respect those edits in your reply and subsequent updates.
+- When a `[Dialog Outline]` system notice tells you the user edited the side pane (e.g. checked a TODO, reranked an item toward `#1`, added an item, or promoted a FORK), respect those edits and the user's updated priority order in your reply and subsequent updates.

@@ -28,6 +28,14 @@ const AgentOperationSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('add_items'),
     goalId: z.string().optional().describe('Target GOAL ID (defaults to activeGoalId).'),
+    insertAt: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Optional 0-based priority rank where items should be inserted (0 = top / discuss first). Consider relative priority before adding; omit to append at the bottom.',
+      ),
     todos: z.array(z.string().min(1)).optional().describe('Things discovered to check in the following chat.'),
     confirms: z.array(z.string().min(1)).optional().describe('Consensus decisions reached for this idea.'),
     forks: z.array(z.string().min(1)).optional().describe('Concurrent or alternative ideas branching from this topic.'),
@@ -58,6 +66,17 @@ const AgentOperationSchema = z.discriminatedUnion('type', [
     sourceGoalId: z.string().min(1).describe('GOAL ID to absorb and remove.'),
     targetGoalId: z.string().min(1).describe('GOAL ID that keeps all merged items.'),
     mergedTitle: z.string().min(1).optional().describe('Optional new title for the merged GOAL.'),
+  }),
+  z.object({
+    type: z.literal('reorder_item'),
+    goalId: z.string().optional().describe('Target GOAL ID (defaults to activeGoalId).'),
+    kind: ItemKindSchema,
+    itemId: z.string().min(1).describe('Item ID to move (e.g. t3, c2, f1).'),
+    toIndex: z
+      .number()
+      .int()
+      .min(0)
+      .describe('Target 0-based rank inside the section (0 = top / highest discussion priority).'),
   }),
 ]);
 
@@ -107,6 +126,13 @@ const UiActionSchema = z.discriminatedUnion('type', [
     sourceGoalId: z.string().min(1),
     targetGoalId: z.string().min(1),
     mergedTitle: z.string().min(1).optional(),
+  }),
+  z.object({
+    type: z.literal('reorder_item'),
+    goalId: z.string().min(1),
+    kind: ItemKindSchema,
+    itemId: z.string().min(1),
+    toIndex: z.number().int().min(0),
   }),
 ]);
 
@@ -174,7 +200,7 @@ export function createDialogOutlineServer(options: DialogOutlineServerOptions): 
     {
       title: 'Dialog Outline',
       description:
-        'Open or update the Dialog Outline side pane for a conversation. Pass conversationId and incremental operations (start_goal, update_goal, add_items, update_item, remove_item, promote_fork, merge_goals), or call with {} to open the current outline.',
+        'Open or update the Dialog Outline side pane for a conversation. Pass conversationId and incremental operations (start_goal, update_goal, add_items with optional insertAt rank, update_item, remove_item, reorder_item, promote_fork, merge_goals), or call with {} to open the current outline.',
       inputSchema: {
         conversationId: z
           .string()
