@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { ForkItem, GoalCard as GoalCardModel, TodoItem, UiAction } from '../../shared/types.js';
+import type { ConfirmItem, ForkItem, GoalCard as GoalCardModel, TodoItem, UiAction } from '../../shared/types.js';
 import { InlineEdit } from './InlineEdit.js';
 import { type AttachedItemRef, ItemSection } from './ItemSection.js';
 
@@ -13,6 +13,8 @@ interface GoalCardProps {
   onMutate: (action: UiAction) => Promise<unknown>;
   onDiscussTodo: (goal: GoalCardModel, todo: TodoItem) => Promise<void>;
   onBranchAndDiscussFork: (goal: GoalCardModel, fork: ForkItem) => Promise<void>;
+  onOpenPlan: (goal: GoalCardModel, confirm: ConfirmItem) => Promise<void>;
+  onRequestAiPlan: (goal: GoalCardModel, selectedConfirms: ConfirmItem[], title: string) => Promise<void>;
   onJumpToGoal: (goalId: string) => void;
   onToggleAttach: (item: AttachedItemRef) => void;
 }
@@ -49,6 +51,8 @@ export function GoalCard({
   onMutate,
   onDiscussTodo,
   onBranchAndDiscussFork,
+  onOpenPlan,
+  onRequestAiPlan,
   onJumpToGoal,
   onToggleAttach,
 }: GoalCardProps) {
@@ -372,6 +376,8 @@ export function GoalCard({
             onMutate={onMutate}
             onDiscussTodo={onDiscussTodo}
             onBranchAndDiscussFork={onBranchAndDiscussFork}
+            onOpenPlan={onOpenPlan}
+            onRequestAiPlan={onRequestAiPlan}
             onJumpToGoal={onJumpToGoal}
             onToggleAttach={onToggleAttach}
           />
@@ -385,6 +391,8 @@ export function GoalCard({
             onMutate={onMutate}
             onDiscussTodo={onDiscussTodo}
             onBranchAndDiscussFork={onBranchAndDiscussFork}
+            onOpenPlan={onOpenPlan}
+            onRequestAiPlan={onRequestAiPlan}
             onJumpToGoal={onJumpToGoal}
             onToggleAttach={onToggleAttach}
           />
@@ -398,6 +406,8 @@ export function GoalCard({
             onMutate={onMutate}
             onDiscussTodo={onDiscussTodo}
             onBranchAndDiscussFork={onBranchAndDiscussFork}
+            onOpenPlan={onOpenPlan}
+            onRequestAiPlan={onRequestAiPlan}
             onJumpToGoal={onJumpToGoal}
             onToggleAttach={onToggleAttach}
           />

@@ -12,6 +12,11 @@ export interface TodoItem {
 export interface ConfirmItem {
   id: string;
   text: string;
+  kind?: 'item' | 'plan';
+  planUri?: string;
+  planContent?: string;
+  sourceConfirmCount?: number;
+  folded?: boolean;
   updatedAt: string;
 }
 
@@ -128,6 +133,16 @@ export type AgentOperation =
       kind: ItemKind;
       itemId: string;
       toIndex: number;
+    }
+  | {
+      type: 'create_plan_from_confirms';
+      goalId?: string;
+      sourceConfirmIds?: string[];
+      title: string;
+      planPath?: string;
+      planUri?: string;
+      planContent?: string;
+      insertAt?: number;
     };
 
 export type UiAction =
@@ -146,4 +161,14 @@ export type UiAction =
   | { type: 'promote_fork'; goalId: string; forkId: string; newGoalTitle?: string }
   | { type: 'dismiss_fork'; goalId: string; forkId: string }
   | { type: 'merge_goals'; sourceGoalId: string; targetGoalId: string; mergedTitle?: string }
-  | { type: 'reorder_item'; goalId: string; kind: ItemKind; itemId: string; toIndex: number };
+  | { type: 'reorder_item'; goalId: string; kind: ItemKind; itemId: string; toIndex: number }
+  | {
+      type: 'create_plan_from_confirms';
+      goalId: string;
+      sourceConfirmIds?: string[];
+      title: string;
+      planUri?: string;
+      planContent?: string;
+      insertAt?: number;
+    }
+  | { type: 'toggle_confirm_fold'; goalId: string; itemId: string };

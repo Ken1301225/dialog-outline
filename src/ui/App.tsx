@@ -4,8 +4,10 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { z } from 'zod';
 import type {
   BoardPayload,
+  ConfirmItem,
   ConversationBoard,
   ConversationSummary,
   ForkItem,
@@ -15,6 +17,9 @@ import type {
 } from '../shared/types.js';
 import { GoalCard } from './components/GoalCard.js';
 import type { AttachedItemRef } from './components/ItemSection.js';
+import { PlanViewer } from './components/PlanViewer.js';
+
+const ToggleAuxPaneResultSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
 function extractPayload(result: { structuredContent?: unknown } | undefined): BoardPayload | null {
   const sc = result?.structuredContent as BoardPayload | undefined;
@@ -48,6 +53,9 @@ export function App() {
   const [newGoalTitle, setNewGoalTitle] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [viewingPlan, setViewingPlan] = useState<{ goalId: string; confirmId: string } | null>(
+    null,
+  );
 
   const applyPayload = useCallback((payload: BoardPayload) => {
     setBoard(payload.board);
@@ -289,6 +297,53 @@ export function App() {
     [canSendMessage, handleMutate],
   );
 
+  const handleOpenPlan = useCallback(async (goal: GoalCardModel, confirm: ConfirmItem) => {
+    const app = appRef.current;
+    if (app && confirm.planUri && confirm.planUri.startsWith('file://')) {
+      try {
+        const toggleRequest = {
+          method: 'com.google.antigravity/toggle-aux-pane',
+          params: { tabType: 'fileView', uri: confirm.planUri },
+        } as unknown as Parameters<McpApp['request']>[0];
+        const result = await app.request(toggleRequest, ToggleAuxPaneResultSchema);
+        if (!result?.isError) {
+          return;
+        }
+      } catch {
+        // Host does not support toggle-aux-pane or rejected the URI; fall back to in-pane reader.
+      }
+    }
+    setViewingPlan({ goalId: goal.id, confirmId: confirm.id });
+  }, []);
+
+  const handleRequestAiPlan = useCallback(
+    async (goal: GoalCardModel, selectedConfirms: ConfirmItem[], title: string) => {
+      const app = appRef.current;
+      if (!app || !canSendMessage) return;
+      const bulletLines = selectedConfirms.map((c) => `- (${c.id}) ${c.text}`).join('\n');
+      const idsList = selectedConfirms.map((c) => c.id).join(', ');
+      const prompt = [
+        `Please turn these confirmed decisions under GOAL "${goal.title}" (${goal.id}) into a concrete plan titled "${title}":`,
+        bulletLines,
+        '',
+        `After creating the plan (write a markdown file if we have a workspace), update Dialog Outline using create_plan_from_confirms with goalId "${goal.id}", sourceConfirmIds [${idsList}], title "${title}", planPath (if written), and planContent so only those confirmed bullets are cleaned and the folded plan is appended to CONFIRM.`,
+      ].join('\n');
+
+      try {
+        const res = await app.sendMessage({
+          role: 'user',
+          content: [{ type: 'text', text: prompt }],
+        });
+        if (res.isError) {
+          setErrorMessage('Could not send Make Plan request to chat.');
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to send chat message.');
+      }
+    },
+    [canSendMessage],
+  );
+
   const handleJumpToGoal = useCallback(
     (goalId: string) => {
       const target = board?.goals.find((g) => g.id === goalId);
@@ -314,6 +369,14 @@ export function App() {
     () => Boolean(board && board.goals.length > 0 && board.goals.every((g) => g.folded)),
     [board],
   );
+
+  const activePlanView = useMemo(() => {
+    if (!viewingPlan || !board) return null;
+    const goal = board.goals.find((g) => g.id === viewingPlan.goalId);
+    const confirm = goal?.confirms.find((c) => c.id === viewingPlan.confirmId);
+    if (!goal || !confirm) return null;
+    return { goal, confirm };
+  }, [board, viewingPlan]);
 
   return (
     <div className="app-shell">
@@ -423,7 +486,33 @@ export function App() {
       )}
 
       <main className="board-content">
-        {!board ? (
+        {activePlanView ? (
+          <PlanViewer
+            goalTitle={activePlanView.goal.title}
+            confirm={activePlanView.confirm}
+            canUpdateContext={canUpdateContext}
+            isAttached={attachedKeys.has(
+              `${activePlanView.goal.id}:confirm:${activePlanView.confirm.id}`,
+            )}
+            onBack={() => setViewingPlan(null)}
+            onToggleAttach={() => {
+              const { goal, confirm } = activePlanView;
+              const shortText =
+                confirm.text.length > 36 ? `${confirm.text.slice(0, 35)}…` : confirm.text;
+              handleToggleAttach({
+                key: `${goal.id}:confirm:${confirm.id}`,
+                label: `PLAN: ${shortText}`,
+                text: [
+                  `[Dialog Outline — GOAL ${goal.id}: "${goal.title}"] PLAN (${confirm.id}): ${confirm.text}`,
+                  confirm.planUri ? `URI: ${confirm.planUri}` : '',
+                  confirm.planContent ? `\n${confirm.planContent}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+              });
+            }}
+          />
+        ) : !board ? (
           <div className="empty-state">
             <h2>{connected ? 'Loading Dialog Outline…' : 'Connecting…'}</h2>
             <p>Waiting for conversation outline state.</p>
@@ -465,6 +554,8 @@ export function App() {
               onMutate={handleMutate}
               onDiscussTodo={handleDiscussTodo}
               onBranchAndDiscussFork={handleBranchAndDiscussFork}
+              onOpenPlan={handleOpenPlan}
+              onRequestAiPlan={handleRequestAiPlan}
               onJumpToGoal={handleJumpToGoal}
               onToggleAttach={handleToggleAttach}
             />

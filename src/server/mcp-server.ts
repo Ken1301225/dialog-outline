@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { formatBoardSummary } from '../shared/format.js';
-import type { AgentOperation, BoardPayload, UiAction } from '../shared/types.js';
+import type { AgentOperation, BoardPayload, ConversationBoard, UiAction } from '../shared/types.js';
 import { applyAgentOperations, applyUiAction, markAgentSeen } from '../store/board-store.js';
 import { BoardRepository } from '../store/persistence.js';
 
@@ -78,6 +80,33 @@ const AgentOperationSchema = z.discriminatedUnion('type', [
       .min(0)
       .describe('Target 0-based rank inside the section (0 = top / highest discussion priority).'),
   }),
+  z.object({
+    type: z.literal('create_plan_from_confirms'),
+    goalId: z.string().optional().describe('Target GOAL ID (defaults to activeGoalId).'),
+    sourceConfirmIds: z
+      .array(z.string().min(1))
+      .optional()
+      .describe(
+        'Exact CONFIRM IDs that were incorporated into the plan (only these will be removed; omit to remove all non-plan CONFIRMs).',
+      ),
+    title: z.string().min(1).describe('Short title for the folded Plan entry appended to CONFIRM.'),
+    planPath: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Absolute file path to the written markdown plan file so clicking it opens in the side pane.'),
+    planUri: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Optional file:// URI of the plan file (auto-derived from planPath if omitted).'),
+    planContent: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Markdown body of the plan (auto-read from planPath or synthesized from CONFIRMs if omitted).'),
+    insertAt: z.number().int().min(0).optional(),
+  }),
 ]);
 
 const UiActionSchema = z.discriminatedUnion('type', [
@@ -134,6 +163,20 @@ const UiActionSchema = z.discriminatedUnion('type', [
     itemId: z.string().min(1),
     toIndex: z.number().int().min(0),
   }),
+  z.object({
+    type: z.literal('create_plan_from_confirms'),
+    goalId: z.string().min(1),
+    sourceConfirmIds: z.array(z.string().min(1)).optional(),
+    title: z.string().min(1),
+    planUri: z.string().min(1).optional(),
+    planContent: z.string().min(1).optional(),
+    insertAt: z.number().int().min(0).optional(),
+  }),
+  z.object({
+    type: z.literal('toggle_confirm_fold'),
+    goalId: z.string().min(1),
+    itemId: z.string().min(1),
+  }),
 ]);
 
 export interface DialogOutlineServerOptions {
@@ -141,10 +184,64 @@ export interface DialogOutlineServerOptions {
   htmlPath: string;
 }
 
+const MAX_PLAN_PREVIEW_BYTES = 64 * 1024;
+
 function readAppHtml(defaultHtmlPath: string): string {
   const override = process.env.DIALOG_OUTLINE_APP_HTML;
   const targetPath = override && override.trim().length > 0 ? override.trim() : defaultHtmlPath;
   return fs.readFileSync(targetPath, 'utf8');
+}
+
+function enrichPlanOperation(op: AgentOperation): AgentOperation {
+  if (op.type !== 'create_plan_from_confirms') return op;
+
+  let planUri = op.planUri?.trim();
+  let filePath: string | undefined;
+  if (op.planPath && op.planPath.trim().length > 0) {
+    filePath = path.resolve(op.planPath.trim());
+    if (!planUri) {
+      planUri = pathToFileURL(filePath).href;
+    }
+  } else if (planUri && planUri.startsWith('file://')) {
+    try {
+      filePath = fileURLToPath(planUri);
+    } catch {
+      filePath = undefined;
+    }
+  }
+
+  let planContent = op.planContent;
+  if (!planContent && filePath && fs.existsSync(filePath)) {
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      planContent =
+        Buffer.byteLength(raw, 'utf8') > MAX_PLAN_PREVIEW_BYTES
+          ? raw.slice(0, MAX_PLAN_PREVIEW_BYTES)
+          : raw;
+    } catch {
+      // Fall back to synthesized markdown from confirmed items.
+    }
+  }
+
+  return {
+    ...op,
+    ...(planUri ? { planUri } : {}),
+    ...(planContent ? { planContent } : {}),
+  };
+}
+
+function materializePlanFiles(
+  board: ConversationBoard,
+  repo: BoardRepository,
+  conversationId: string,
+): void {
+  for (const goal of board.goals) {
+    for (const confirm of goal.confirms) {
+      if (confirm.kind === 'plan' && !confirm.planUri && confirm.planContent) {
+        confirm.planUri = repo.savePlanMarkdown(conversationId, confirm.id, confirm.planContent);
+      }
+    }
+  }
 }
 
 export function createDialogOutlineServer(options: DialogOutlineServerOptions): McpServer {
@@ -200,7 +297,7 @@ export function createDialogOutlineServer(options: DialogOutlineServerOptions): 
     {
       title: 'Dialog Outline',
       description:
-        'Open or update the Dialog Outline side pane for a conversation. Pass conversationId and incremental operations (start_goal, update_goal, add_items with optional insertAt rank, update_item, remove_item, reorder_item, promote_fork, merge_goals), or call with {} to open the current outline.',
+        'Open or update the Dialog Outline side pane for a conversation. Pass conversationId and incremental operations (start_goal, update_goal, add_items with optional insertAt rank, update_item, remove_item, reorder_item, promote_fork, merge_goals, create_plan_from_confirms), or call with {} to open the current outline.',
       inputSchema: {
         conversationId: z
           .string()
@@ -225,11 +322,12 @@ export function createDialogOutlineServer(options: DialogOutlineServerOptions): 
         const { conversationId, resolvedFromFallback } = repo.resolveConversationId(
           args?.conversationId,
         );
-        const ops = (args?.operations ?? []) as AgentOperation[];
+        const ops = ((args?.operations ?? []) as AgentOperation[]).map(enrichPlanOperation);
         let board = repo.loadBoard(conversationId);
 
         if (ops.length > 0) {
           board = applyAgentOperations(board, ops);
+          materializePlanFiles(board, repo, conversationId);
           repo.saveBoard(board);
           repo.recordActiveSession(conversationId);
         } else if (!resolvedFromFallback && repo.boardExists(conversationId)) {
@@ -353,6 +451,7 @@ export function createDialogOutlineServer(options: DialogOutlineServerOptions): 
         const { conversationId } = repo.resolveConversationId(args.conversationId);
         const current = repo.loadBoard(conversationId);
         const updated = applyUiAction(current, args.action as UiAction);
+        materializePlanFiles(updated, repo, conversationId);
         repo.saveBoard(updated);
         repo.recordActiveSession(conversationId);
 

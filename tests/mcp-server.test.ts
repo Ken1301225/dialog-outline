@@ -227,6 +227,80 @@ describe('Dialog Outline MCP Server', () => {
       `Moved TODO ${laterTodoId}`,
     );
 
+    // 9. Turn selected CONFIRM bullets into a folded plan (auto-saving plan file when no planPath provided)
+    const addMoreConfirms = await client.callTool({
+      name: 'dialog_outline_sync',
+      arguments: {
+        conversationId: 'conv-e2e',
+        operations: [
+          {
+            type: 'add_items',
+            goalId: 'g1',
+            confirms: ['Plan bullet A', 'Plan bullet B', 'Keep bullet C'],
+          },
+        ],
+      },
+    });
+    const confirmsBefore = (addMoreConfirms.structuredContent as BoardPayload).board.goals[0]!.confirms;
+    const bulletA = confirmsBefore.find((c) => c.text === 'Plan bullet A')!;
+    const bulletB = confirmsBefore.find((c) => c.text === 'Plan bullet B')!;
+
+    const planRes = await client.callTool({
+      name: 'ui_mutate',
+      arguments: {
+        conversationId: 'conv-e2e',
+        action: {
+          type: 'create_plan_from_confirms',
+          goalId: 'g1',
+          sourceConfirmIds: [bulletA.id, bulletB.id],
+          title: 'Combined Plan A+B',
+        },
+      },
+    });
+    expect(planRes.isError).toBeFalsy();
+    const planPayload = planRes.structuredContent as BoardPayload;
+    const confirmsAfter = planPayload.board.goals[0]!.confirms;
+    expect(confirmsAfter.some((c) => c.id === bulletA.id)).toBe(false);
+    expect(confirmsAfter.some((c) => c.id === bulletB.id)).toBe(false);
+    expect(confirmsAfter.some((c) => c.text === 'Keep bullet C')).toBe(true);
+    const planItem = confirmsAfter.find((c) => c.kind === 'plan')!;
+    expect(planItem).toBeDefined();
+    expect(planItem.folded).toBe(true);
+    expect(planItem.planUri).toMatch(/^file:\/\//);
+    expect(planItem.planContent).toContain('Plan bullet A');
+    expect(planItem.planContent).toContain('Plan bullet B');
+    // Verify the saved markdown plan file actually exists on disk
+    const savedPlanPath = new URL(planItem.planUri!).pathname;
+    expect(fs.existsSync(savedPlanPath)).toBe(true);
+
+    // 10. Agent create_plan_from_confirms with an existing workspace planPath
+    const externalPlanPath = path.join(dir, 'workspace-plan.md');
+    fs.writeFileSync(externalPlanPath, '# Workspace Plan\n\n- Keep bullet C\n', 'utf8');
+    const keepBulletC = confirmsAfter.find((c) => c.text === 'Keep bullet C')!;
+    const agentPlanRes = await client.callTool({
+      name: 'dialog_outline_sync',
+      arguments: {
+        conversationId: 'conv-e2e',
+        operations: [
+          {
+            type: 'create_plan_from_confirms',
+            goalId: 'g1',
+            sourceConfirmIds: [keepBulletC.id],
+            title: 'Workspace Plan',
+            planPath: externalPlanPath,
+          },
+        ],
+      },
+    });
+    expect(agentPlanRes.isError).toBeFalsy();
+    const afterAgentPlan = (agentPlanRes.structuredContent as BoardPayload).board.goals[0]!.confirms;
+    expect(afterAgentPlan.some((c) => c.id === keepBulletC.id)).toBe(false);
+    const wsPlan = afterAgentPlan.find((c) => c.text === 'Workspace Plan')!;
+    expect(wsPlan.kind).toBe('plan');
+    expect(wsPlan.folded).toBe(true);
+    expect(wsPlan.planUri).toContain('workspace-plan.md');
+    expect(wsPlan.planContent).toContain('Keep bullet C');
+
     await client.close();
   });
 });

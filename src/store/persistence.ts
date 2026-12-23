@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { ConversationBoard, ConversationSummary } from '../shared/types.js';
 import { createEmptyBoard } from './board-store.js';
 
@@ -32,11 +33,28 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 
 export class BoardRepository {
   private readonly conversationsDir: string;
+  private readonly plansDir: string;
   private readonly activeSessionPath: string;
 
   constructor(private readonly dataDir: string) {
     this.conversationsDir = path.join(dataDir, 'conversations');
+    this.plansDir = path.join(dataDir, 'plans');
     this.activeSessionPath = path.join(dataDir, 'active_session.json');
+  }
+
+  savePlanMarkdown(conversationId: string, confirmId: string, markdown: string): string {
+    const validConvId = validateConversationId(conversationId);
+    const safeConfirmId = confirmId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!safeConfirmId) {
+      throw new Error(`Invalid confirmId "${confirmId}".`);
+    }
+    fs.mkdirSync(this.plansDir, { recursive: true });
+    const filePath = path.join(this.plansDir, `${validConvId}-${safeConfirmId}.md`);
+    const rand = crypto.randomBytes(4).toString('hex');
+    const tempPath = `${filePath}.tmp.${process.pid}.${rand}`;
+    fs.writeFileSync(tempPath, markdown, 'utf8');
+    fs.renameSync(tempPath, filePath);
+    return pathToFileURL(filePath).href;
   }
 
   private boardPath(conversationId: string): string {

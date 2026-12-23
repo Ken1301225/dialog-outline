@@ -458,4 +458,74 @@ describe('board-store', () => {
     expect(computeDropIndex(1, 0, 'before')).toBe(0); // B before A -> [B,A,C,D]
     expect(computeDropIndex(2, 3, 'after')).toBe(3); // C after D -> [A,B,D,C]
   });
+
+  it('turns selected CONFIRM bullets into a folded PLAN item and cleans only included confirms', () => {
+    let board = createEmptyBoard('conv-1', T1);
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'start_goal', title: 'RL Architecture' },
+        {
+          type: 'add_items',
+          confirms: [
+            'Keep frozen VideoDiT',
+            'Attach MTP policy head',
+            'Leave this separate confirm untouched',
+          ],
+        },
+      ],
+      T1,
+    );
+
+    // Consolidate ONLY c1 and c2 into a plan (c3 stays untouched!)
+    board = applyUiAction(
+      board,
+      {
+        type: 'create_plan_from_confirms',
+        goalId: 'g1',
+        sourceConfirmIds: ['c1', 'c2'],
+        title: 'Frozen VideoDiT + MTP Plan',
+        planUri: 'file:///workspace/docs/rl-plan.md',
+        planContent: '# Frozen VideoDiT + MTP Plan\n\n- Keep frozen VideoDiT\n- Attach MTP policy head',
+      },
+      T2,
+    );
+
+    const confirms = board.goals[0]!.confirms;
+    expect(confirms).toHaveLength(2);
+    expect(confirms[0]).toMatchObject({ id: 'c3', text: 'Leave this separate confirm untouched' });
+    expect(confirms[1]).toMatchObject({
+      id: 'c4',
+      text: 'Frozen VideoDiT + MTP Plan',
+      kind: 'plan',
+      folded: true,
+      sourceConfirmCount: 2,
+      planUri: 'file:///workspace/docs/rl-plan.md',
+    });
+    expect(board.pendingUserChanges.at(-1)?.summary).toContain('PLAN c4');
+
+    // Toggling plan fold flips only its folded state
+    board = applyUiAction(board, { type: 'toggle_confirm_fold', goalId: 'g1', itemId: 'c4' }, T3);
+    expect(board.goals[0]!.confirms[1]?.folded).toBe(false);
+
+    // Omitting sourceConfirmIds removes remaining non-plan confirms (c3) without deleting earlier plan (c4)
+    board = applyAgentOperations(
+      board,
+      [
+        {
+          type: 'create_plan_from_confirms',
+          goalId: 'g1',
+          title: 'Follow-up Plan',
+        },
+      ],
+      T3,
+    );
+    expect(board.goals[0]!.confirms.map((c) => [c.id, c.kind, c.folded])).toEqual([
+      ['c4', 'plan', false],
+      ['c5', 'plan', true],
+    ]);
+    expect(board.goals[0]!.confirms[1]?.planContent).toContain(
+      'Leave this separate confirm untouched',
+    );
+  });
 });

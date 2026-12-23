@@ -64,6 +64,46 @@ describe('formatBoardSummary', () => {
     expect(summary).toContain('TODO: [ ] t2: Check WebAuthn browser support');
     expect(summary).toContain('FORK: f2 (open): Hardware key fallback');
   });
+
+  it('renders plan-type CONFIRM items with PLAN badge, fold state, and URI', () => {
+    const board = makeBoard({
+      activeGoalId: 'g1',
+      goals: [
+        {
+          id: 'g1',
+          title: 'RL Plan',
+          status: 'active',
+          folded: false,
+          todos: [],
+          confirms: [
+            {
+              id: 'c1',
+              text: 'Remaining confirm',
+              updatedAt: '2026-12-22T00:00:00.000Z',
+            },
+            {
+              id: 'c2',
+              text: 'Post-SFT RL Plan',
+              kind: 'plan',
+              folded: true,
+              sourceConfirmCount: 3,
+              planUri: 'file:///tmp/plan.md',
+              planContent: '# Post-SFT RL Plan\n- Step 1',
+              updatedAt: '2026-12-22T00:00:00.000Z',
+            },
+          ],
+          forks: [],
+          createdAt: '2026-12-22T00:00:00.000Z',
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const summary = formatBoardSummary(board);
+    expect(summary).toContain('CONFIRM: c1: Remaining confirm');
+    expect(summary).toContain('CONFIRM [PLAN, folded]: c2: Post-SFT RL Plan');
+    expect(summary).toContain('file:///tmp/plan.md');
+  });
 });
 
 describe('formatUserChangesNotice', () => {

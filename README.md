@@ -15,6 +15,7 @@ Each design topic appears as a **GOAL** card organized into three sections:
   - Double-click any GOAL title or item to edit inline.
   - Rerank **TODO**, **CONFIRM**, and **FORK** items by drag-and-drop, stacked `▲`/`▼` buttons (`Shift+click` for top/bottom), or one-click **`⤒` Move to top** — and the assistant ranks new items by discussion priority (`insertAt`) before inserting them.
   - Check off TODOs, promote a resolved TODO straight into **CONFIRM** (`→✓`), or click **`💬`** to discuss a TODO in chat.
+  - Consolidate selected **CONFIRM** bullets into a **folded Plan** (`Make Plan` → **Ask AI to Make Plan** or **Pack Locally**): removes only the included CONFIRM bullets, appends a folded `PLAN` entry, and opens the plan directly in the side pane on click.
   - Branch any **FORK** into its own active **GOAL** (`↗` Branch & Discuss, or quiet `↳` Branch) while automatically folding the parent card and preserving parent/child links.
   - Merge two overlapping **GOAL** cards into one (via the card's Merge button or assistant `merge_goals`), deduplicating TODO, CONFIRM, and FORK items and updating branch links.
   - Attach individual items or an entire GOAL as context pills (`📎`) for your next message.

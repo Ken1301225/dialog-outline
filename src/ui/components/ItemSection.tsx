@@ -19,6 +19,8 @@ interface ItemSectionProps {
   onMutate: (action: UiAction) => Promise<unknown>;
   onDiscussTodo: (goal: GoalCard, todo: TodoItem) => Promise<void>;
   onBranchAndDiscussFork: (goal: GoalCard, fork: ForkItem) => Promise<void>;
+  onOpenPlan: (goal: GoalCard, confirm: ConfirmItem) => Promise<void>;
+  onRequestAiPlan: (goal: GoalCard, selectedConfirms: ConfirmItem[], title: string) => Promise<void>;
   onJumpToGoal: (goalId: string) => void;
   onToggleAttach: (item: AttachedItemRef) => void;
 }
@@ -44,6 +46,8 @@ export function ItemSection({
   onMutate,
   onDiscussTodo,
   onBranchAndDiscussFork,
+  onOpenPlan,
+  onRequestAiPlan,
   onJumpToGoal,
   onToggleAttach,
 }: ItemSectionProps) {
@@ -53,7 +57,46 @@ export function ItemSection({
     null,
   );
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [makingPlan, setMakingPlan] = useState(false);
+  const [selectedConfirmIds, setSelectedConfirmIds] = useState<string[]>([]);
+  const [planTitle, setPlanTitle] = useState('');
   const meta = SECTION_META[kind];
+
+  const regularConfirms = kind === 'confirm' ? goal.confirms.filter((c) => c.kind !== 'plan') : [];
+
+  const openMakePlan = () => {
+    setSelectedConfirmIds(regularConfirms.map((c) => c.id));
+    setPlanTitle(`Plan: ${goal.title}`);
+    setMakingPlan(true);
+  };
+
+  const toggleSelectedConfirm = (id: string) => {
+    setSelectedConfirmIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handlePackPlanLocally = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = planTitle.trim() || `Plan: ${goal.title}`;
+    if (selectedConfirmIds.length === 0) return;
+    const ids = [...selectedConfirmIds];
+    setMakingPlan(false);
+    await onMutate({
+      type: 'create_plan_from_confirms',
+      goalId: goal.id,
+      sourceConfirmIds: ids,
+      title: cleanTitle,
+    });
+  };
+
+  const handleAskAiPlan = async () => {
+    const cleanTitle = planTitle.trim() || `Plan: ${goal.title}`;
+    const selected = regularConfirms.filter((c) => selectedConfirmIds.includes(c.id));
+    if (selected.length === 0) return;
+    setMakingPlan(false);
+    await onRequestAiPlan(goal, selected, cleanTitle);
+  };
 
   const sectionIds =
     kind === 'todo'
@@ -380,8 +423,149 @@ export function ItemSection({
   };
 
   const renderConfirmRow = (confirm: ConfirmItem, index: number) => {
-    const attachRef = makeAttachRef(confirm.id, confirm.text);
+    const isPlan = confirm.kind === 'plan';
+    const attachRef: AttachedItemRef = isPlan
+      ? {
+          key: `${goal.id}:confirm:${confirm.id}`,
+          label: shortenLabel('PLAN', confirm.text),
+          text: [
+            `[Dialog Outline — GOAL ${goal.id}: "${goal.title}"] PLAN (${confirm.id}): ${confirm.text}`,
+            confirm.planUri ? `URI: ${confirm.planUri}` : '',
+            confirm.planContent ? `\n${confirm.planContent}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        }
+      : makeAttachRef(confirm.id, confirm.text);
     const isAttached = attachedKeys.has(attachRef.key);
+
+    if (isPlan) {
+      const isFolded = confirm.folded !== false;
+      return (
+        <li
+          key={confirm.id}
+          className={`${getRowClassName(confirm.id, isAttached)} is-plan`}
+          {...getDragProps(confirm.id, index)}
+        >
+          {renderDragGrip()}
+          <button
+            type="button"
+            className="plan-fold-btn"
+            title={isFolded ? 'Unfold plan preview' : 'Fold plan preview'}
+            aria-label={isFolded ? 'Unfold plan preview' : 'Fold plan preview'}
+            aria-expanded={!isFolded}
+            onClick={() =>
+              void onMutate({ type: 'toggle_confirm_fold', goalId: goal.id, itemId: confirm.id })
+            }
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              className={isFolded ? 'plan-chevron' : 'plan-chevron expanded'}
+            >
+              <path
+                d="M6 4l4 4-4 4"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <div className="item-main">
+            <div className="plan-row-header">
+              <span className="plan-badge">PLAN</span>
+              <button
+                type="button"
+                className="plan-open-link"
+                title="Open plan in side pane"
+                onClick={() => void onOpenPlan(goal, confirm)}
+              >
+                {confirm.text}
+              </button>
+              {confirm.sourceConfirmCount !== undefined && confirm.sourceConfirmCount > 0 && (
+                <span className="plan-count-hint">({confirm.sourceConfirmCount})</span>
+              )}
+            </div>
+            {!isFolded && confirm.planContent && (
+              <div className="plan-inline-preview">
+                <pre className="plan-inline-text">{confirm.planContent.trim()}</pre>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-tiny"
+                  onClick={() => void onOpenPlan(goal, confirm)}
+                >
+                  Open in side pane →
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="item-actions">
+            {renderReorderControls(confirm.id, index)}
+            <button
+              type="button"
+              className="icon-btn"
+              title="Open plan in side pane"
+              aria-label="Open plan in side pane"
+              onClick={() => void onOpenPlan(goal, confirm)}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M5 11L11.5 4.5M6.5 4.5h5V9.5M3.5 5.5v7h7"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            {canUpdateContext && (
+              <button
+                type="button"
+                className={`icon-btn${isAttached ? ' active' : ''}`}
+                title={isAttached ? 'Detach plan from next message' : 'Attach plan to next message'}
+                aria-label="Attach plan to next message"
+                onClick={() => onToggleAttach(attachRef)}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M11.5 4.8L6.2 10.1a1.75 1.75 0 1 1-2.5-2.5l5.8-5.8a3 3 0 1 1 4.2 4.2l-5.8 5.8a4.2 4.2 0 0 1-6-6L7 0.7"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn danger"
+              title="Delete plan entry"
+              aria-label="Delete plan entry"
+              onClick={() =>
+                void onMutate({
+                  type: 'delete_item',
+                  goalId: goal.id,
+                  kind: 'confirm',
+                  itemId: confirm.id,
+                })
+              }
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M4 4l8 8M12 4l-8 8"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </li>
+      );
+    }
 
     return (
       <li
@@ -622,7 +806,73 @@ export function ItemSection({
           {meta.title}
           <span className="section-count">({itemsCount})</span>
         </span>
+        {kind === 'confirm' && regularConfirms.length > 0 && (
+          <button
+            type="button"
+            className={`btn btn-ghost btn-tiny${makingPlan ? ' is-active-toggle' : ''}`}
+            title="Turn selected CONFIRM bullets into a folded Plan entry"
+            onClick={() => (makingPlan ? setMakingPlan(false) : openMakePlan())}
+          >
+            Make Plan
+          </button>
+        )}
       </div>
+
+      {kind === 'confirm' && makingPlan && regularConfirms.length > 0 && (
+        <form className="plan-builder" onSubmit={handlePackPlanLocally}>
+          <div className="plan-builder-title">
+            Select CONFIRM bullets to include (only checked items will be cleaned):
+          </div>
+          <div className="plan-builder-list">
+            {regularConfirms.map((c) => (
+              <label key={c.id} className="plan-builder-check">
+                <input
+                  type="checkbox"
+                  checked={selectedConfirmIds.includes(c.id)}
+                  onChange={() => toggleSelectedConfirm(c.id)}
+                />
+                <span>{c.text}</span>
+              </label>
+            ))}
+          </div>
+          <input
+            className="text-input"
+            value={planTitle}
+            onChange={(e) => setPlanTitle(e.target.value)}
+            placeholder="Plan title"
+            aria-label="Plan title"
+          />
+          <div className="plan-builder-actions">
+            <button
+              type="button"
+              className="btn btn-tiny"
+              onClick={() => setMakingPlan(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="btn btn-tiny"
+              disabled={selectedConfirmIds.length === 0}
+              title="Pack checked confirms into a folded plan immediately"
+            >
+              Pack Locally
+            </button>
+            {canSendMessage && (
+              <button
+                type="button"
+                className="btn btn-primary btn-tiny"
+                disabled={selectedConfirmIds.length === 0}
+                title="Ask assistant in chat to synthesize a full plan and fold checked confirms"
+                onClick={() => void handleAskAiPlan()}
+              >
+                Ask AI to Make Plan
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+
       {itemsCount > 0 && (
         <ul className="item-list">
           {kind === 'todo' && goal.todos.map(renderTodoRow)}

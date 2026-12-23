@@ -26,7 +26,20 @@ export function formatBoardSummary(board: ConversationBoard): string {
       lines.push(`  TODO: [${todo.done ? 'x' : ' '}] ${todo.id}: ${todo.text}`);
     }
     for (const confirm of goal.confirms) {
-      lines.push(`  CONFIRM: ${confirm.id}: ${confirm.text}`);
+      if (confirm.kind === 'plan') {
+        const foldLabel = confirm.folded === false ? 'open' : 'folded';
+        const extras: string[] = [];
+        if (confirm.sourceConfirmCount !== undefined) {
+          extras.push(`${confirm.sourceConfirmCount} confirms`);
+        }
+        if (confirm.planUri) {
+          extras.push(confirm.planUri);
+        }
+        const suffix = extras.length > 0 ? ` (${extras.join(' -> ')})` : '';
+        lines.push(`  CONFIRM [PLAN, ${foldLabel}]: ${confirm.id}: ${confirm.text}${suffix}`);
+      } else {
+        lines.push(`  CONFIRM: ${confirm.id}: ${confirm.text}`);
+      }
     }
     for (const fork of goal.forks) {
       const statusText =

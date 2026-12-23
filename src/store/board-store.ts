@@ -172,6 +172,89 @@ function reorderItemInternal(
   return { moved: true, fromIndex, toIndex: clampedTarget, text: targetItem.text };
 }
 
+function buildDefaultPlanMarkdown(
+  goal: GoalCard,
+  title: string,
+  includedTexts: string[],
+): string {
+  const lines = [`# ${title}`, '', `_From GOAL [${goal.id}]: ${goal.title}_`];
+  if (includedTexts.length > 0) {
+    lines.push('', '## Confirmed Decisions', ...includedTexts.map((t) => `- ${t}`));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function createPlanFromConfirmsInternal(
+  board: ConversationBoard,
+  goal: GoalCard,
+  params: {
+    sourceConfirmIds?: string[];
+    title: string;
+    planUri?: string;
+    planContent?: string;
+    insertAt?: number;
+  },
+  now: string,
+): { planId: string; title: string; removedCount: number } {
+  const cleanTitle = normalizeText(params.title);
+  if (!cleanTitle) {
+    throw new Error('Plan title cannot be empty.');
+  }
+
+  const matchedIds = new Set<string>();
+  const matchedTexts: string[] = [];
+
+  if (params.sourceConfirmIds !== undefined) {
+    for (const rawId of params.sourceConfirmIds) {
+      const item = goal.confirms.find((c) => c.id === rawId);
+      if (!item) {
+        throw new Error(`CONFIRM "${rawId}" not found in GOAL "${goal.id}".`);
+      }
+      if (!matchedIds.has(item.id)) {
+        matchedIds.add(item.id);
+        matchedTexts.push(item.text);
+      }
+    }
+  } else {
+    for (const item of goal.confirms) {
+      if (item.kind !== 'plan') {
+        matchedIds.add(item.id);
+        matchedTexts.push(item.text);
+      }
+    }
+  }
+
+  const cleanContent = params.planContent?.trim();
+  if (matchedIds.size === 0 && !cleanContent) {
+    throw new Error('Select at least one CONFIRM bullet or provide planContent to create a plan.');
+  }
+
+  // Remove ONLY the CONFIRM bullets that were added to the plan
+  if (matchedIds.size > 0) {
+    goal.confirms = goal.confirms.filter((c) => !matchedIds.has(c.id));
+  }
+
+  const planId = `c${board.nextIds.confirm++}`;
+  const planContent = cleanContent
+    ? `${cleanContent}\n`
+    : buildDefaultPlanMarkdown(goal, cleanTitle, matchedTexts);
+  const pos = clampInsertIndex(params.insertAt, goal.confirms.length);
+
+  goal.confirms.splice(pos, 0, {
+    id: planId,
+    text: cleanTitle,
+    kind: 'plan',
+    folded: true,
+    sourceConfirmCount: matchedIds.size,
+    ...(params.planUri ? { planUri: params.planUri } : {}),
+    planContent,
+    updatedAt: now,
+  });
+  goal.updatedAt = now;
+
+  return { planId, title: cleanTitle, removedCount: matchedIds.size };
+}
+
 function promoteForkInternal(
   board: ConversationBoard,
   sourceGoal: GoalCard,
@@ -491,6 +574,23 @@ function applySingleAgentOperation(
       reorderItemInternal(goal, op.kind, op.itemId, op.toIndex, now);
       return;
     }
+
+    case 'create_plan_from_confirms': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      createPlanFromConfirmsInternal(
+        board,
+        goal,
+        {
+          sourceConfirmIds: op.sourceConfirmIds,
+          title: op.title,
+          planUri: op.planUri,
+          planContent: op.planContent,
+          insertAt: op.insertAt,
+        },
+        now,
+      );
+      return;
+    }
   }
 }
 
@@ -783,6 +883,40 @@ export function applyUiAction(
           now,
         );
       }
+      return next;
+    }
+
+    case 'create_plan_from_confirms': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const res = createPlanFromConfirmsInternal(
+        next,
+        goal,
+        {
+          sourceConfirmIds: action.sourceConfirmIds,
+          title: action.title,
+          planUri: action.planUri,
+          planContent: action.planContent,
+          insertAt: action.insertAt,
+        },
+        now,
+      );
+      recordUserChange(
+        next,
+        `Created folded PLAN ${res.planId} ("${res.title}") from ${res.removedCount} CONFIRM items in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'toggle_confirm_fold': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const item = goal.confirms.find((c) => c.id === action.itemId);
+      if (!item) throw new Error(`CONFIRM "${action.itemId}" not found.`);
+      item.folded = item.folded === false ? true : false;
+      item.updatedAt = now;
+      goal.updatedAt = now;
+      next.revision += 1;
+      next.updatedAt = now;
       return next;
     }
   }
