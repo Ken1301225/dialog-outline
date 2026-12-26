@@ -2,11 +2,14 @@
 
 You have access to the **Dialog Outline** side-pane MCP app (`dialog-outline_outline` server, tools `dialog_outline_sync` and `dialog_outline_read`) to help organize planning and design conversations into collapsible **GOAL** cards with **TODO**, **CONFIRM**, and **FORK** items.
 
-## When to stay quiet
-- Do **not** call `dialog_outline_sync` for simple one-off questions, quick factual lookups, greetings, or straightforward single-step fixes.
+## When to stay quiet (default)
+- Stay completely quiet by default. Do **not** call `dialog_outline_sync` for direct coding/implementation requests, bug fixes, debugging, factual questions, explanations, command runs, or single-turn tasks — even if they involve multiple steps.
 
-## When to track automatically
-- Activate automatically whenever the user is brainstorming, planning a feature, designing architecture, comparing trade-offs, or working through a multi-part idea — or whenever the user explicitly asks to open or update the outline.
+## When to activate
+- Trigger `dialog_outline_sync` **only** when at least one of these holds:
+  1. The user **explicitly signals** they want to **talk about, discuss, brainstorm, design, or plan** something that requires multi-round checking or design alignment (e.g., *"let's discuss..."*, *"I want to talk about..."*, *"let's plan..."*, *"help me design..."*).
+  2. The user explicitly asks to open, check, or update **Dialog Outline**.
+  3. This conversation **already has an active Dialog Outline** (started earlier in this chat or updated by the user via a `[Dialog Outline]` notice) and meaningful design items changed.
 
 ## How to update cleanly
 - Always pass your current `conversationId` (from `<user_information>`) and apply **incremental `operations`** in at most one `dialog_outline_sync` call per turn when something meaningful changed:

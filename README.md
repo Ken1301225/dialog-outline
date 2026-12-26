@@ -10,7 +10,7 @@ Each design topic appears as a **GOAL** card organized into three sections:
 
 ## Features
 - **Auto-folding cards**: Starting a new GOAL or marking a GOAL `Done` automatically folds older/completed cards; click any card header to fold or unfold manually at any time.
-- **Auto-track planning, stay quiet on Q&A**: Bundled `rules/AGENTS.md` updates the outline during brainstorming, architecture, and design chats while staying out of the way on quick one-off questions.
+- **Quiet by default, explicit discussion/plan trigger**: Bundled `rules/AGENTS.md` stays silent on regular coding, debugging, and Q&A chats, and only opens Dialog Outline when you explicitly ask to talk about, discuss, brainstorm, or plan a multi-round design (or ask to open the outline).
 - **Full manual editing + chat integration**:
   - **Brief summaries + foldable `▸` details**: Every TODO, CONFIRM, and FORK shows a concise 1-sentence headline with concrete numbers, hyperparameters, and specifics neatly folded behind a clickable `▸` triangle.
   - **Collapsible bullet folders (`Group`)**: Group related TODO, CONFIRM, or FORK bullets into a summary-named folder (locally or via **Ask AI to Name & Group**) without modifying any original bullets; unfold or ungroup anytime.
