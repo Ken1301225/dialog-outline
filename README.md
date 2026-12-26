@@ -12,7 +12,9 @@ Each design topic appears as a **GOAL** card organized into three sections:
 - **Auto-folding cards**: Starting a new GOAL or marking a GOAL `Done` automatically folds older/completed cards; click any card header to fold or unfold manually at any time.
 - **Auto-track planning, stay quiet on Q&A**: Bundled `rules/AGENTS.md` updates the outline during brainstorming, architecture, and design chats while staying out of the way on quick one-off questions.
 - **Full manual editing + chat integration**:
-  - Double-click any GOAL title or item to edit inline.
+  - **Brief summaries + foldable `▸` details**: Every TODO, CONFIRM, and FORK shows a concise 1-sentence headline with concrete numbers, hyperparameters, and specifics neatly folded behind a clickable `▸` triangle.
+  - **Collapsible bullet folders (`Group`)**: Group related TODO, CONFIRM, or FORK bullets into a summary-named folder (locally or via **Ask AI to Name & Group**) without modifying any original bullets; unfold or ungroup anytime.
+  - Double-click any GOAL title, folder name, bullet, or unfolded detail to edit inline.
   - Rerank **TODO**, **CONFIRM**, and **FORK** items by drag-and-drop, stacked `▲`/`▼` buttons (`Shift+click` for top/bottom), or one-click **`⤒` Move to top** — and the assistant ranks new items by discussion priority (`insertAt`) before inserting them.
   - Check off TODOs, promote a resolved TODO straight into **CONFIRM** (`→✓`), or click **`💬`** to discuss a TODO in chat.
   - Consolidate selected **CONFIRM** bullets into a **folded Plan** (`Make Plan` → **Ask AI to Make Plan** or **Pack Locally**): removes only the included CONFIRM bullets, appends a folded `PLAN` entry, and opens the plan directly in the side pane on click.

@@ -32,13 +32,17 @@ describe('Built plugin bundle (CSP & standalone execution)', () => {
 
     const html = fs.readFileSync(htmlPath, 'utf8');
     expect(Buffer.byteLength(html, 'utf8')).toBeGreaterThan(1000);
-    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(10 * 1024 * 1024);
+    // Performance budget: keep single-file UI compact for fast uncached iframe opens
+    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(450 * 1024);
     expect(html).toContain('<title>Dialog Outline</title>');
     expect(html).not.toMatch(/<script[^>]+src=["']https?:\/\//i);
     expect(html).not.toMatch(/<link[^>]+href=["']https?:\/\//i);
     // Regression guard: prevent flex-column shrinking from clipping expanded GOAL cards
     expect(html).toMatch(/\.goal-card\{[^}]*flex-shrink:0/);
     expect(html).toMatch(/\.board-content\{[^}]*min-height:0/);
+
+    const serverBytes = fs.statSync(path.join(distDir, 'server.mjs')).size;
+    expect(serverBytes).toBeLessThan(900 * 1024);
   });
 
   it('executes standalone bundled dist/server.mjs and dist/sync-hook.mjs end-to-end', async () => {

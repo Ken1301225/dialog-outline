@@ -267,8 +267,9 @@ describe('Dialog Outline MCP Server', () => {
     expect(planItem).toBeDefined();
     expect(planItem.folded).toBe(true);
     expect(planItem.planUri).toMatch(/^file:\/\//);
-    expect(planItem.planContent).toContain('Plan bullet A');
-    expect(planItem.planContent).toContain('Plan bullet B');
+    expect(planItem.planContent).toBeUndefined();
+    expect(planItem.planPreview).toContain('Plan bullet A');
+    expect(planItem.planPreview).toContain('Plan bullet B');
     // Verify the saved markdown plan file actually exists on disk
     const savedPlanPath = new URL(planItem.planUri!).pathname;
     expect(fs.existsSync(savedPlanPath)).toBe(true);
@@ -299,7 +300,68 @@ describe('Dialog Outline MCP Server', () => {
     expect(wsPlan.kind).toBe('plan');
     expect(wsPlan.folded).toBe(true);
     expect(wsPlan.planUri).toContain('workspace-plan.md');
-    expect(wsPlan.planContent).toContain('Keep bullet C');
+    // Full planContent is externalized off the wire payload; preview + lazy ui_read_plan serve it
+    expect(wsPlan.planContent).toBeUndefined();
+    expect(wsPlan.planPreview).toContain('Keep bullet C');
+
+    const readPlanRes = await client.callTool({
+      name: 'ui_read_plan',
+      arguments: { conversationId: 'conv-e2e', goalId: 'g1', itemId: wsPlan.id },
+    });
+    expect(readPlanRes.isError).toBeFalsy();
+    const readPlanData = readPlanRes.structuredContent as { content: string; planUri?: string };
+    expect(readPlanData.content).toContain('# Workspace Plan');
+    expect(readPlanData.content).toContain('Keep bullet C');
+
+    // 11. Detail folding + folder grouping via agent & UI round-trip
+    const detailAndGroupRes = await client.callTool({
+      name: 'dialog_outline_sync',
+      arguments: {
+        conversationId: 'conv-e2e',
+        operations: [
+          {
+            type: 'add_items',
+            goalId: 'g1',
+            todos: [
+              { text: 'Tune IQL baseline', detail: 'tau=0.9, beta=10' },
+              { text: 'Tune CQL baseline', detail: 'w in {0.3, 0.5}' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(detailAndGroupRes.isError).toBeFalsy();
+    const detailBoard = (detailAndGroupRes.structuredContent as BoardPayload).board;
+    const iqlTodo = detailBoard.goals[0]!.todos.find((t) => t.text === 'Tune IQL baseline')!;
+    const cqlTodo = detailBoard.goals[0]!.todos.find((t) => t.text === 'Tune CQL baseline')!;
+    expect(iqlTodo.detail).toBe('tau=0.9, beta=10');
+    expect(iqlTodo.detailFolded).toBe(true);
+
+    const groupedRes = await client.callTool({
+      name: 'ui_mutate',
+      arguments: {
+        conversationId: 'conv-e2e',
+        action: {
+          type: 'group_items',
+          goalId: 'g1',
+          kind: 'todo',
+          itemIds: [iqlTodo.id, cqlTodo.id],
+          title: 'Baseline sweeps',
+        },
+      },
+    });
+    expect(groupedRes.isError).toBeFalsy();
+    const groupedBoard = (groupedRes.structuredContent as BoardPayload).board;
+    expect(groupedBoard.goals[0]!.groups).toHaveLength(1);
+    expect(groupedBoard.goals[0]!.todos.find((t) => t.id === iqlTodo.id)?.text).toBe(
+      'Tune IQL baseline',
+    );
+
+    const groupHook = handleHookEvent(
+      { hookEventName: 'PreInvocation', conversationId: 'conv-e2e', invocationNum: 0 },
+      dir,
+    );
+    expect(groupHook.injectSteps?.[0]?.systemMessage.systemMessage).toContain('Baseline sweeps');
 
     await client.close();
   });

@@ -1,12 +1,16 @@
 import type {
   AgentOperation,
+  ConfirmItem,
   ConversationBoard,
   GoalCard,
+  ItemGroup,
+  ItemInput,
   ItemKind,
   UiAction,
 } from '../shared/types.js';
 
 const MAX_PENDING_USER_CHANGES = 20;
+const PLAN_PREVIEW_MAX_CHARS = 360;
 
 export function createEmptyBoard(
   conversationId: string,
@@ -18,19 +22,73 @@ export function createEmptyBoard(
     revision: 0,
     lastAgentSeenRevision: 0,
     pendingUserChanges: [],
-    nextIds: { goal: 1, todo: 1, confirm: 1, fork: 1 },
+    nextIds: { goal: 1, todo: 1, confirm: 1, fork: 1, group: 1 },
     activeGoalId: null,
     goals: [],
     updatedAt: now,
   };
 }
 
+export function buildPlanPreview(markdown: string): string {
+  const trimmed = markdown.trim();
+  if (trimmed.length <= PLAN_PREVIEW_MAX_CHARS) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, PLAN_PREVIEW_MAX_CHARS - 1).trimEnd()}…`;
+}
+
 function normalizeText(raw: string): string {
   return raw.trim();
 }
 
+function normalizeOptionalDetail(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseItemInput(input: ItemInput): { text: string; detail?: string } {
+  if (typeof input === 'string') {
+    return { text: normalizeText(input) };
+  }
+  return {
+    text: normalizeText(input.text),
+    detail: normalizeOptionalDetail(input.detail),
+  };
+}
+
 function normalizeKey(raw: string): string {
   return raw.trim().toLowerCase();
+}
+
+function ensureGroups(goal: GoalCard): ItemGroup[] {
+  if (!goal.groups) {
+    goal.groups = [];
+  }
+  return goal.groups;
+}
+
+function allocateGroupId(board: ConversationBoard): string {
+  if (!board.nextIds.group || board.nextIds.group < 1) {
+    board.nextIds.group = 1;
+  }
+  return `grp${board.nextIds.group++}`;
+}
+
+function getSectionList(
+  goal: GoalCard,
+  kind: ItemKind,
+): Array<{ id: string; text: string; detail?: string; detailFolded?: boolean; groupId?: string; updatedAt: string }> {
+  return kind === 'todo' ? goal.todos : kind === 'confirm' ? goal.confirms : goal.forks;
+}
+
+function pruneEmptyGroups(goal: GoalCard): void {
+  if (!goal.groups || goal.groups.length === 0) return;
+  const activeGroupIds = new Set<string>();
+  for (const t of goal.todos) if (t.groupId) activeGroupIds.add(t.groupId);
+  for (const c of goal.confirms) if (c.groupId) activeGroupIds.add(c.groupId);
+  for (const f of goal.forks) if (f.groupId) activeGroupIds.add(f.groupId);
+  goal.groups = goal.groups.filter((g) => activeGroupIds.has(g.id));
 }
 
 function foldAllGoals(board: ConversationBoard): void {
@@ -80,6 +138,7 @@ function createGoalCard(
     status: 'active',
     folded: false,
     ...(lineage ? { parentGoalId: lineage.parentGoalId, originForkId: lineage.originForkId } : {}),
+    groups: [],
     todos: [],
     confirms: [],
     forks: [],
@@ -98,27 +157,55 @@ function clampInsertIndex(index: number | undefined, length: number): number {
   return Math.max(0, Math.min(Math.trunc(index), length));
 }
 
+function validateTargetGroupId(goal: GoalCard, kind: ItemKind, groupId?: string): string | undefined {
+  if (!groupId) return undefined;
+  const exists = (goal.groups ?? []).some((g) => g.id === groupId && g.kind === kind);
+  if (!exists) {
+    throw new Error(`Folder "${groupId}" was not found in ${kind.toUpperCase()} of GOAL "${goal.id}".`);
+  }
+  return groupId;
+}
+
 function addItemToGoal(
   board: ConversationBoard,
   goal: GoalCard,
   kind: ItemKind,
-  rawText: string,
+  input: ItemInput,
   now: string,
   insertIndex?: number,
+  groupId?: string,
 ): { added: boolean; id?: string; text: string } {
-  const text = normalizeText(rawText);
+  const { text, detail } = parseItemInput(input);
   if (!text) {
     return { added: false, text: '' };
   }
   const key = normalizeKey(text);
+  const validGroupId = validateTargetGroupId(goal, kind, groupId);
+  const detailFields = detail ? { detail, detailFolded: true } : {};
+  const groupField = validGroupId ? { groupId: validGroupId } : {};
+
+  // If inserting into an existing group without explicit insertIndex, place at end of that group
+  const resolvePos = (list: Array<{ groupId?: string }>): number => {
+    if (insertIndex !== undefined) {
+      return clampInsertIndex(insertIndex, list.length);
+    }
+    if (validGroupId) {
+      let lastMemberIdx = -1;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]?.groupId === validGroupId) lastMemberIdx = i;
+      }
+      if (lastMemberIdx !== -1) return lastMemberIdx + 1;
+    }
+    return list.length;
+  };
 
   if (kind === 'todo') {
     if (goal.todos.some((t) => normalizeKey(t.text) === key)) {
       return { added: false, text };
     }
     const id = `t${board.nextIds.todo++}`;
-    const pos = clampInsertIndex(insertIndex, goal.todos.length);
-    goal.todos.splice(pos, 0, { id, text, done: false, updatedAt: now });
+    const pos = resolvePos(goal.todos);
+    goal.todos.splice(pos, 0, { id, text, ...detailFields, ...groupField, done: false, updatedAt: now });
     goal.updatedAt = now;
     return { added: true, id, text };
   }
@@ -128,8 +215,8 @@ function addItemToGoal(
       return { added: false, text };
     }
     const id = `c${board.nextIds.confirm++}`;
-    const pos = clampInsertIndex(insertIndex, goal.confirms.length);
-    goal.confirms.splice(pos, 0, { id, text, updatedAt: now });
+    const pos = resolvePos(goal.confirms);
+    goal.confirms.splice(pos, 0, { id, text, ...detailFields, ...groupField, updatedAt: now });
     goal.updatedAt = now;
     return { added: true, id, text };
   }
@@ -138,10 +225,159 @@ function addItemToGoal(
     return { added: false, text };
   }
   const id = `f${board.nextIds.fork++}`;
-  const pos = clampInsertIndex(insertIndex, goal.forks.length);
-  goal.forks.splice(pos, 0, { id, text, status: 'open', updatedAt: now });
+  const pos = resolvePos(goal.forks);
+  goal.forks.splice(pos, 0, { id, text, ...detailFields, ...groupField, status: 'open', updatedAt: now });
   goal.updatedAt = now;
   return { added: true, id, text };
+}
+
+function applyDetailUpdate(
+  item: { detail?: string; detailFolded?: boolean },
+  rawDetail: string | undefined,
+): void {
+  if (rawDetail === undefined) return;
+  const clean = normalizeOptionalDetail(rawDetail);
+  if (clean) {
+    const hadDetail = Boolean(item.detail);
+    item.detail = clean;
+    if (!hadDetail) {
+      item.detailFolded = true;
+    }
+  } else {
+    delete item.detail;
+    delete item.detailFolded;
+  }
+}
+
+function groupItemsInternal(
+  board: ConversationBoard,
+  goal: GoalCard,
+  kind: ItemKind,
+  itemIds: string[],
+  title: string,
+  folded: boolean,
+  now: string,
+): { group: ItemGroup; count: number } {
+  const cleanTitle = normalizeText(title);
+  if (!cleanTitle) {
+    throw new Error('Folder title cannot be empty.');
+  }
+  const uniqueIds = Array.from(new Set(itemIds));
+  if (uniqueIds.length === 0) {
+    throw new Error('Select at least one bullet to group into a folder.');
+  }
+
+  const list = getSectionList(goal, kind);
+  const selectedSet = new Set<string>();
+  let earliestIdx = list.length;
+
+  for (const id of uniqueIds) {
+    const idx = list.findIndex((item) => item.id === id);
+    if (idx === -1) {
+      throw new Error(`${kind.toUpperCase()} "${id}" not found in GOAL "${goal.id}".`);
+    }
+    if (kind === 'confirm') {
+      const confirm = goal.confirms[idx];
+      if (confirm?.kind === 'plan') {
+        throw new Error(`PLAN "${id}" cannot be placed inside a bullet folder.`);
+      }
+    }
+    selectedSet.add(id);
+    if (idx < earliestIdx) earliestIdx = idx;
+  }
+
+  const groups = ensureGroups(goal);
+  const group: ItemGroup = {
+    id: allocateGroupId(board),
+    kind,
+    title: cleanTitle,
+    folded,
+    createdAt: now,
+    updatedAt: now,
+  };
+  groups.push(group);
+
+  // Move selected items contiguously to earliestIdx in original relative order,
+  // preserving EVERY field of the original bullet intact except setting groupId.
+  const selectedItems: typeof list = [];
+  const remainingItems: typeof list = [];
+  let insertAt = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i]!;
+    if (selectedSet.has(item.id)) {
+      item.groupId = group.id;
+      selectedItems.push(item);
+    } else {
+      if (i < earliestIdx) {
+        insertAt += 1;
+      }
+      remainingItems.push(item);
+    }
+  }
+
+  remainingItems.splice(insertAt, 0, ...selectedItems);
+  list.splice(0, list.length, ...remainingItems);
+
+  pruneEmptyGroups(goal);
+  goal.updatedAt = now;
+  return { group, count: selectedItems.length };
+}
+
+function ungroupItemsInternal(
+  goal: GoalCard,
+  groupId: string,
+  now: string,
+): { title: string; kind: ItemKind } {
+  const groups = ensureGroups(goal);
+  const idx = groups.findIndex((g) => g.id === groupId);
+  if (idx === -1) {
+    throw new Error(`Folder "${groupId}" was not found in GOAL "${goal.id}".`);
+  }
+  const [removed] = groups.splice(idx, 1);
+  const list = getSectionList(goal, removed!.kind);
+  for (const item of list) {
+    if (item.groupId === groupId) {
+      delete item.groupId;
+    }
+  }
+  goal.updatedAt = now;
+  return { title: removed!.title, kind: removed!.kind };
+}
+
+function removeFromGroupInternal(
+  goal: GoalCard,
+  kind: ItemKind,
+  itemId: string,
+  now: string,
+): { text: string; oldGroupId?: string } {
+  const list = getSectionList(goal, kind);
+  const idx = list.findIndex((item) => item.id === itemId);
+  if (idx === -1) {
+    throw new Error(`${kind.toUpperCase()} "${itemId}" not found in GOAL "${goal.id}".`);
+  }
+  const item = list[idx]!;
+  const oldGroupId = item.groupId;
+  if (!oldGroupId) {
+    return { text: item.text };
+  }
+  delete item.groupId;
+
+  // Move the ungrouped item right after the remaining members of its former group
+  let lastSiblingIdx = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i]?.groupId === oldGroupId) lastSiblingIdx = i;
+  }
+  if (lastSiblingIdx > idx) {
+    const [removed] = list.splice(idx, 1);
+    if (removed) {
+      list.splice(lastSiblingIdx, 0, removed);
+    }
+  }
+
+  pruneEmptyGroups(goal);
+  goal.updatedAt = now;
+  return { text: item.text, oldGroupId };
 }
 
 function reorderItemInternal(
@@ -151,8 +387,7 @@ function reorderItemInternal(
   toIndex: number,
   now: string,
 ): { moved: boolean; fromIndex: number; toIndex: number; text: string } {
-  const list: Array<{ id: string; text: string; updatedAt: string }> =
-    kind === 'todo' ? goal.todos : kind === 'confirm' ? goal.confirms : goal.forks;
+  const list = getSectionList(goal, kind);
   const fromIndex = list.findIndex((item) => item.id === itemId);
   if (fromIndex === -1) {
     throw new Error(`${kind.toUpperCase()} "${itemId}" not found in GOAL "${goal.id}".`);
@@ -175,11 +410,20 @@ function reorderItemInternal(
 function buildDefaultPlanMarkdown(
   goal: GoalCard,
   title: string,
-  includedTexts: string[],
+  includedConfirms: Array<{ text: string; detail?: string }>,
 ): string {
   const lines = [`# ${title}`, '', `_From GOAL [${goal.id}]: ${goal.title}_`];
-  if (includedTexts.length > 0) {
-    lines.push('', '## Confirmed Decisions', ...includedTexts.map((t) => `- ${t}`));
+  if (includedConfirms.length > 0) {
+    lines.push('', '## Confirmed Decisions');
+    for (const item of includedConfirms) {
+      lines.push(`- ${item.text}`);
+      if (item.detail) {
+        const detailLines = item.detail.split('\n');
+        for (const dl of detailLines) {
+          lines.push(`  - ${dl}`);
+        }
+      }
+    }
   }
   return `${lines.join('\n')}\n`;
 }
@@ -202,7 +446,7 @@ function createPlanFromConfirmsInternal(
   }
 
   const matchedIds = new Set<string>();
-  const matchedTexts: string[] = [];
+  const matchedItems: Array<{ text: string; detail?: string }> = [];
 
   if (params.sourceConfirmIds !== undefined) {
     for (const rawId of params.sourceConfirmIds) {
@@ -212,14 +456,14 @@ function createPlanFromConfirmsInternal(
       }
       if (!matchedIds.has(item.id)) {
         matchedIds.add(item.id);
-        matchedTexts.push(item.text);
+        matchedItems.push({ text: item.text, detail: item.detail });
       }
     }
   } else {
     for (const item of goal.confirms) {
       if (item.kind !== 'plan') {
         matchedIds.add(item.id);
-        matchedTexts.push(item.text);
+        matchedItems.push({ text: item.text, detail: item.detail });
       }
     }
   }
@@ -232,12 +476,13 @@ function createPlanFromConfirmsInternal(
   // Remove ONLY the CONFIRM bullets that were added to the plan
   if (matchedIds.size > 0) {
     goal.confirms = goal.confirms.filter((c) => !matchedIds.has(c.id));
+    pruneEmptyGroups(goal);
   }
 
   const planId = `c${board.nextIds.confirm++}`;
   const planContent = cleanContent
     ? `${cleanContent}\n`
-    : buildDefaultPlanMarkdown(goal, cleanTitle, matchedTexts);
+    : buildDefaultPlanMarkdown(goal, cleanTitle, matchedItems);
   const pos = clampInsertIndex(params.insertAt, goal.confirms.length);
 
   goal.confirms.splice(pos, 0, {
@@ -247,6 +492,7 @@ function createPlanFromConfirmsInternal(
     folded: true,
     sourceConfirmCount: matchedIds.size,
     ...(params.planUri ? { planUri: params.planUri } : {}),
+    planPreview: buildPlanPreview(planContent),
     planContent,
     updatedAt: now,
   });
@@ -325,7 +571,20 @@ function mergeGoalsInternal(
     target.title = cleanTitle;
   }
 
-  // Merge TODOs (dedupe by normalized text, preserving completed state)
+  // Merge groups from source into target (remapping any colliding group IDs)
+  const targetGroups = ensureGroups(target);
+  const groupIdMap = new Map<string, string>();
+  for (const srcGroup of source.groups ?? []) {
+    const newId = targetGroups.some((g) => g.id === srcGroup.id)
+      ? allocateGroupId(board)
+      : srcGroup.id;
+    groupIdMap.set(srcGroup.id, newId);
+    targetGroups.push({ ...srcGroup, id: newId, updatedAt: now });
+  }
+  const mapGroupId = (gid?: string): string | undefined =>
+    gid ? (groupIdMap.get(gid) ?? gid) : undefined;
+
+  // Merge TODOs (dedupe by normalized text, preserving completed state and detail)
   for (const todo of source.todos) {
     const key = normalizeKey(todo.text);
     const existing = target.todos.find((t) => normalizeKey(t.text) === key);
@@ -334,22 +593,46 @@ function mergeGoalsInternal(
         existing.done = true;
         existing.updatedAt = now;
       }
+      if (!existing.detail && todo.detail) {
+        existing.detail = todo.detail;
+        existing.detailFolded = true;
+        existing.updatedAt = now;
+      }
     } else {
       const id = target.todos.some((t) => t.id === todo.id)
         ? `t${board.nextIds.todo++}`
         : todo.id;
-      target.todos.push({ ...todo, id, updatedAt: now });
+      const mappedGroupId = mapGroupId(todo.groupId);
+      target.todos.push({
+        ...todo,
+        id,
+        ...(mappedGroupId ? { groupId: mappedGroupId } : {}),
+        updatedAt: now,
+      });
     }
   }
 
-  // Merge CONFIRMs (dedupe by normalized text)
+  // Merge CONFIRMs (dedupe by normalized text, preserving detail)
   for (const confirm of source.confirms) {
     const key = normalizeKey(confirm.text);
-    if (!target.confirms.some((c) => normalizeKey(c.text) === key)) {
+    const existing = target.confirms.find((c) => normalizeKey(c.text) === key);
+    if (existing) {
+      if (!existing.detail && confirm.detail) {
+        existing.detail = confirm.detail;
+        existing.detailFolded = true;
+        existing.updatedAt = now;
+      }
+    } else {
       const id = target.confirms.some((c) => c.id === confirm.id)
         ? `c${board.nextIds.confirm++}`
         : confirm.id;
-      target.confirms.push({ ...confirm, id, updatedAt: now });
+      const mappedGroupId = mapGroupId(confirm.groupId);
+      target.confirms.push({
+        ...confirm,
+        id,
+        ...(mappedGroupId ? { groupId: mappedGroupId } : {}),
+        updatedAt: now,
+      });
     }
   }
 
@@ -379,11 +662,22 @@ function mergeGoalsInternal(
         }
         existing.updatedAt = now;
       }
+      if (!existing.detail && fork.detail) {
+        existing.detail = fork.detail;
+        existing.detailFolded = true;
+        existing.updatedAt = now;
+      }
     } else {
       const id = target.forks.some((f) => f.id === fork.id)
         ? `f${board.nextIds.fork++}`
         : fork.id;
-      const cloned = { ...fork, id, updatedAt: now };
+      const mappedGroupId = mapGroupId(fork.groupId);
+      const cloned = {
+        ...fork,
+        id,
+        ...(mappedGroupId ? { groupId: mappedGroupId } : {}),
+        updatedAt: now,
+      };
       if (cloned.promotedGoalId === source.id || cloned.promotedGoalId === target.id) {
         cloned.status = 'dismissed';
         delete cloned.promotedGoalId;
@@ -391,6 +685,8 @@ function mergeGoalsInternal(
       target.forks.push(cloned);
     }
   }
+
+  pruneEmptyGroups(target);
 
   // Clear self-lineage if target was branched from source
   if (target.parentGoalId === source.id) {
@@ -478,21 +774,21 @@ function applySingleAgentOperation(
     case 'add_items': {
       const goal = resolveTargetGoal(board, op.goalId);
       let todoOffset = 0;
-      for (const text of op.todos ?? []) {
+      for (const item of op.todos ?? []) {
         const idx = op.insertAt !== undefined ? op.insertAt + todoOffset : undefined;
-        const res = addItemToGoal(board, goal, 'todo', text, now, idx);
+        const res = addItemToGoal(board, goal, 'todo', item, now, idx, op.groupId);
         if (res.added) todoOffset += 1;
       }
       let confirmOffset = 0;
-      for (const text of op.confirms ?? []) {
+      for (const item of op.confirms ?? []) {
         const idx = op.insertAt !== undefined ? op.insertAt + confirmOffset : undefined;
-        const res = addItemToGoal(board, goal, 'confirm', text, now, idx);
+        const res = addItemToGoal(board, goal, 'confirm', item, now, idx, op.groupId);
         if (res.added) confirmOffset += 1;
       }
       let forkOffset = 0;
-      for (const text of op.forks ?? []) {
+      for (const item of op.forks ?? []) {
         const idx = op.insertAt !== undefined ? op.insertAt + forkOffset : undefined;
-        const res = addItemToGoal(board, goal, 'fork', text, now, idx);
+        const res = addItemToGoal(board, goal, 'fork', item, now, idx, op.groupId);
         if (res.added) forkOffset += 1;
       }
       return;
@@ -500,60 +796,52 @@ function applySingleAgentOperation(
 
     case 'update_item': {
       const goal = resolveTargetGoal(board, op.goalId);
-      if (op.kind === 'todo') {
-        const item = goal.todos.find((t) => t.id === op.itemId);
-        if (!item) throw new Error(`TODO "${op.itemId}" not found in GOAL "${goal.id}".`);
-        if (op.text !== undefined) {
-          const clean = normalizeText(op.text);
-          if (!clean) throw new Error('TODO text cannot be empty.');
-          item.text = clean;
+      const list = getSectionList(goal, op.kind);
+      const item = list.find((it) => it.id === op.itemId);
+      if (!item) {
+        throw new Error(`${op.kind.toUpperCase()} "${op.itemId}" not found in GOAL "${goal.id}".`);
+      }
+      if (op.text !== undefined) {
+        const clean = normalizeText(op.text);
+        if (!clean) throw new Error(`${op.kind.toUpperCase()} text cannot be empty.`);
+        item.text = clean;
+      }
+      applyDetailUpdate(item, op.detail);
+      if (op.groupId !== undefined) {
+        if (op.groupId === null || op.groupId === '') {
+          delete item.groupId;
+        } else {
+          item.groupId = validateTargetGroupId(goal, op.kind, op.groupId);
         }
-        if (op.done !== undefined) item.done = op.done;
-        item.updatedAt = now;
-      } else if (op.kind === 'confirm') {
-        const item = goal.confirms.find((c) => c.id === op.itemId);
-        if (!item) throw new Error(`CONFIRM "${op.itemId}" not found in GOAL "${goal.id}".`);
-        if (op.text !== undefined) {
-          const clean = normalizeText(op.text);
-          if (!clean) throw new Error('CONFIRM text cannot be empty.');
-          item.text = clean;
-        }
-        item.updatedAt = now;
-      } else {
-        const item = goal.forks.find((f) => f.id === op.itemId);
-        if (!item) throw new Error(`FORK "${op.itemId}" not found in GOAL "${goal.id}".`);
-        if (op.text !== undefined) {
-          const clean = normalizeText(op.text);
-          if (!clean) throw new Error('FORK text cannot be empty.');
-          item.text = clean;
-        }
-        if (op.forkStatus !== undefined) {
-          item.status = op.forkStatus;
+        pruneEmptyGroups(goal);
+      }
+      if (op.kind === 'todo' && op.done !== undefined) {
+        const todo = goal.todos.find((t) => t.id === op.itemId);
+        if (todo) todo.done = op.done;
+      }
+      if (op.kind === 'fork' && op.forkStatus !== undefined) {
+        const fork = goal.forks.find((f) => f.id === op.itemId);
+        if (fork) {
+          fork.status = op.forkStatus;
           if (op.forkStatus !== 'promoted') {
-            delete item.promotedGoalId;
+            delete fork.promotedGoalId;
           }
         }
-        item.updatedAt = now;
       }
+      item.updatedAt = now;
       goal.updatedAt = now;
       return;
     }
 
     case 'remove_item': {
       const goal = resolveTargetGoal(board, op.goalId);
-      if (op.kind === 'todo') {
-        const idx = goal.todos.findIndex((t) => t.id === op.itemId);
-        if (idx === -1) throw new Error(`TODO "${op.itemId}" not found in GOAL "${goal.id}".`);
-        goal.todos.splice(idx, 1);
-      } else if (op.kind === 'confirm') {
-        const idx = goal.confirms.findIndex((c) => c.id === op.itemId);
-        if (idx === -1) throw new Error(`CONFIRM "${op.itemId}" not found in GOAL "${goal.id}".`);
-        goal.confirms.splice(idx, 1);
-      } else {
-        const idx = goal.forks.findIndex((f) => f.id === op.itemId);
-        if (idx === -1) throw new Error(`FORK "${op.itemId}" not found in GOAL "${goal.id}".`);
-        goal.forks.splice(idx, 1);
+      const list = getSectionList(goal, op.kind);
+      const idx = list.findIndex((it) => it.id === op.itemId);
+      if (idx === -1) {
+        throw new Error(`${op.kind.toUpperCase()} "${op.itemId}" not found in GOAL "${goal.id}".`);
       }
+      list.splice(idx, 1);
+      pruneEmptyGroups(goal);
       goal.updatedAt = now;
       return;
     }
@@ -589,6 +877,35 @@ function applySingleAgentOperation(
         },
         now,
       );
+      return;
+    }
+
+    case 'group_items': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      groupItemsInternal(board, goal, op.kind, op.itemIds, op.title, op.folded ?? true, now);
+      return;
+    }
+
+    case 'update_group': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      const group = (goal.groups ?? []).find((g) => g.id === op.groupId);
+      if (!group) throw new Error(`Folder "${op.groupId}" was not found in GOAL "${goal.id}".`);
+      if (op.title !== undefined) {
+        const clean = normalizeText(op.title);
+        if (!clean) throw new Error('Folder title cannot be empty.');
+        group.title = clean;
+      }
+      if (op.folded !== undefined) {
+        group.folded = op.folded;
+      }
+      group.updatedAt = now;
+      goal.updatedAt = now;
+      return;
+    }
+
+    case 'ungroup_items': {
+      const goal = resolveTargetGoal(board, op.goalId);
+      ungroupItemsInternal(goal, op.groupId, now);
       return;
     }
   }
@@ -716,7 +1033,15 @@ export function applyUiAction(
 
     case 'add_item': {
       const goal = resolveTargetGoal(next, action.goalId);
-      const res = addItemToGoal(next, goal, action.kind, action.text, now);
+      const res = addItemToGoal(
+        next,
+        goal,
+        action.kind,
+        action.detail !== undefined ? { text: action.text, detail: action.detail } : action.text,
+        now,
+        undefined,
+        action.groupId,
+      );
       if (res.added) {
         const label = action.kind.toUpperCase();
         recordUserChange(
@@ -730,30 +1055,35 @@ export function applyUiAction(
 
     case 'update_item': {
       const goal = resolveTargetGoal(next, action.goalId);
-      const clean = normalizeText(action.text);
-      if (!clean) throw new Error('Item text cannot be empty.');
-      if (action.kind === 'todo') {
-        const item = goal.todos.find((t) => t.id === action.itemId);
-        if (!item) throw new Error(`TODO "${action.itemId}" not found.`);
+      const list = getSectionList(goal, action.kind);
+      const item = list.find((it) => it.id === action.itemId);
+      if (!item) throw new Error(`${action.kind.toUpperCase()} "${action.itemId}" not found.`);
+      if (action.text !== undefined) {
+        const clean = normalizeText(action.text);
+        if (!clean) throw new Error('Item text cannot be empty.');
         item.text = clean;
-        item.updatedAt = now;
-      } else if (action.kind === 'confirm') {
-        const item = goal.confirms.find((c) => c.id === action.itemId);
-        if (!item) throw new Error(`CONFIRM "${action.itemId}" not found.`);
-        item.text = clean;
-        item.updatedAt = now;
-      } else {
-        const item = goal.forks.find((f) => f.id === action.itemId);
-        if (!item) throw new Error(`FORK "${action.itemId}" not found.`);
-        item.text = clean;
-        item.updatedAt = now;
       }
+      applyDetailUpdate(item, action.detail);
+      item.updatedAt = now;
       goal.updatedAt = now;
       recordUserChange(
         next,
-        `Edited ${action.kind.toUpperCase()} ${action.itemId} to "${clean}" in GOAL ${goal.id}`,
+        `Edited ${action.kind.toUpperCase()} ${action.itemId} ("${item.text}") in GOAL ${goal.id}`,
         now,
       );
+      return next;
+    }
+
+    case 'toggle_item_detail': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const list = getSectionList(goal, action.kind);
+      const item = list.find((it) => it.id === action.itemId);
+      if (!item) throw new Error(`${action.kind.toUpperCase()} "${action.itemId}" not found.`);
+      item.detailFolded = item.detailFolded === false ? true : false;
+      item.updatedAt = now;
+      goal.updatedAt = now;
+      next.revision += 1;
+      next.updatedAt = now;
       return next;
     }
 
@@ -782,7 +1112,13 @@ export function applyUiAction(
         action.confirmText && normalizeText(action.confirmText)
           ? normalizeText(action.confirmText)
           : item.text;
-      const added = addItemToGoal(next, goal, 'confirm', confirmText, now);
+      const added = addItemToGoal(
+        next,
+        goal,
+        'confirm',
+        item.detail ? { text: confirmText, detail: item.detail } : confirmText,
+        now,
+      );
       goal.updatedAt = now;
       recordUserChange(
         next,
@@ -796,23 +1132,12 @@ export function applyUiAction(
 
     case 'delete_item': {
       const goal = resolveTargetGoal(next, action.goalId);
-      let removedText = '';
-      if (action.kind === 'todo') {
-        const idx = goal.todos.findIndex((t) => t.id === action.itemId);
-        if (idx === -1) throw new Error(`TODO "${action.itemId}" not found.`);
-        removedText = goal.todos[idx]?.text ?? '';
-        goal.todos.splice(idx, 1);
-      } else if (action.kind === 'confirm') {
-        const idx = goal.confirms.findIndex((c) => c.id === action.itemId);
-        if (idx === -1) throw new Error(`CONFIRM "${action.itemId}" not found.`);
-        removedText = goal.confirms[idx]?.text ?? '';
-        goal.confirms.splice(idx, 1);
-      } else {
-        const idx = goal.forks.findIndex((f) => f.id === action.itemId);
-        if (idx === -1) throw new Error(`FORK "${action.itemId}" not found.`);
-        removedText = goal.forks[idx]?.text ?? '';
-        goal.forks.splice(idx, 1);
-      }
+      const list = getSectionList(goal, action.kind);
+      const idx = list.findIndex((it) => it.id === action.itemId);
+      if (idx === -1) throw new Error(`${action.kind.toUpperCase()} "${action.itemId}" not found.`);
+      const removedText = list[idx]?.text ?? '';
+      list.splice(idx, 1);
+      pruneEmptyGroups(goal);
       goal.updatedAt = now;
       recordUserChange(
         next,
@@ -917,6 +1242,74 @@ export function applyUiAction(
       goal.updatedAt = now;
       next.revision += 1;
       next.updatedAt = now;
+      return next;
+    }
+
+    case 'group_items': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const { group, count } = groupItemsInternal(
+        next,
+        goal,
+        action.kind,
+        action.itemIds,
+        action.title,
+        action.folded ?? true,
+        now,
+      );
+      recordUserChange(
+        next,
+        `Grouped ${count} ${action.kind.toUpperCase()} items into folder ${group.id} ("${group.title}") in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'rename_group': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const group = (goal.groups ?? []).find((g) => g.id === action.groupId);
+      if (!group) throw new Error(`Folder "${action.groupId}" not found.`);
+      const clean = normalizeText(action.title);
+      if (!clean) throw new Error('Folder title cannot be empty.');
+      group.title = clean;
+      group.updatedAt = now;
+      goal.updatedAt = now;
+      recordUserChange(next, `Renamed folder ${group.id} to "${group.title}" in GOAL ${goal.id}`, now);
+      return next;
+    }
+
+    case 'toggle_group_fold': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const group = (goal.groups ?? []).find((g) => g.id === action.groupId);
+      if (!group) throw new Error(`Folder "${action.groupId}" not found.`);
+      group.folded = !group.folded;
+      group.updatedAt = now;
+      goal.updatedAt = now;
+      next.revision += 1;
+      next.updatedAt = now;
+      return next;
+    }
+
+    case 'ungroup_items': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const removed = ungroupItemsInternal(goal, action.groupId, now);
+      recordUserChange(
+        next,
+        `Ungrouped ${removed.kind.toUpperCase()} folder ${action.groupId} ("${removed.title}") in GOAL ${goal.id}`,
+        now,
+      );
+      return next;
+    }
+
+    case 'remove_from_group': {
+      const goal = resolveTargetGoal(next, action.goalId);
+      const res = removeFromGroupInternal(goal, action.kind, action.itemId, now);
+      if (res.oldGroupId) {
+        recordUserChange(
+          next,
+          `Removed ${action.kind.toUpperCase()} ${action.itemId} ("${res.text}") from folder ${res.oldGroupId} in GOAL ${goal.id}`,
+          now,
+        );
+      }
       return next;
     }
   }

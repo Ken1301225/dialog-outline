@@ -1,7 +1,7 @@
 {
   "name": "dialog-outline",
   "displayName": "Dialog Outline",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "repository": "https://github.com/Ken1301225/dialog-outline",
   "description": "Live side-pane outline for planning and design chats, organizing GOAL, TODO, CONFIRM, and FORK threads with auto-folding cards.",
   "logo": "assets/logo.svg",

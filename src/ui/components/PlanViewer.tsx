@@ -4,6 +4,8 @@ import type { ConfirmItem } from '../../shared/types.js';
 interface PlanViewerProps {
   goalTitle: string;
   confirm: ConfirmItem;
+  content: string | null;
+  loading?: boolean;
   canUpdateContext: boolean;
   isAttached: boolean;
   onBack: () => void;
@@ -143,13 +145,19 @@ function displayPlanPath(planUri?: string): string | null {
 export function PlanViewer({
   goalTitle,
   confirm,
+  content: loadedContent,
+  loading = false,
   canUpdateContext,
   isAttached,
   onBack,
   onToggleAttach,
 }: PlanViewerProps) {
   const filePath = displayPlanPath(confirm.planUri);
-  const content = confirm.planContent?.trim() || `# ${confirm.text}\n\nNo plan details recorded yet.`;
+  const content =
+    loadedContent?.trim() ||
+    confirm.planContent?.trim() ||
+    confirm.planPreview?.trim() ||
+    `# ${confirm.text}\n\nNo plan details recorded yet.`;
 
   return (
     <div className="plan-viewer">
@@ -189,7 +197,9 @@ export function PlanViewer({
         </div>
       )}
 
-      <div className="plan-viewer-body">{renderMarkdownBlocks(content)}</div>
+      <div className="plan-viewer-body">
+        {loading ? <p className="plan-paragraph">Loading plan…</p> : renderMarkdownBlocks(content)}
+      </div>
     </div>
   );
 }

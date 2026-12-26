@@ -528,4 +528,199 @@ describe('board-store', () => {
       'Leave this separate confirm untouched',
     );
   });
+
+  it('stores foldable detail on todo/confirm/fork, toggles fold, and preserves detail on promote and plan', () => {
+    let board = createEmptyBoard('conv-1', T1);
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'start_goal', title: 'Experiments' },
+        {
+          type: 'add_items',
+          todos: [
+            {
+              text: 'Close baseline tuning gaps (Tier 1)',
+              detail: '~3.2-5.1h: IQL (0.9,10)/(0.9,3), CQL w in {0.3,0.5}, MOPO lambda in {2.5,5,10}',
+            },
+          ],
+          confirms: [
+            {
+              text: 'Keep frozen VideoDiT backbone',
+              detail: 'step_054000 on 1x RTX 4090 (~30 GiB free)',
+            },
+          ],
+          forks: [
+            {
+              text: 'Explore Best-of-N value guidance',
+              detail: 'IDQL N=16/32 batched sampling',
+            },
+          ],
+        },
+      ],
+      T1,
+    );
+
+    const g1 = board.goals[0]!;
+    expect(g1.todos[0]).toMatchObject({
+      id: 't1',
+      text: 'Close baseline tuning gaps (Tier 1)',
+      detail: '~3.2-5.1h: IQL (0.9,10)/(0.9,3), CQL w in {0.3,0.5}, MOPO lambda in {2.5,5,10}',
+      detailFolded: true,
+    });
+    expect(g1.confirms[0]?.detailFolded).toBe(true);
+    expect(g1.forks[0]?.detailFolded).toBe(true);
+
+    // Toggle detail fold via UI (does not spam pendingUserChanges)
+    const changesBefore = board.pendingUserChanges.length;
+    board = applyUiAction(
+      board,
+      { type: 'toggle_item_detail', goalId: 'g1', kind: 'todo', itemId: 't1' },
+      T2,
+    );
+    expect(board.goals[0]!.todos[0]?.detailFolded).toBe(false);
+    expect(board.pendingUserChanges).toHaveLength(changesBefore);
+
+    // Promoting TODO to CONFIRM carries its detail over
+    board = applyUiAction(
+      board,
+      { type: 'promote_todo_to_confirm', goalId: 'g1', itemId: 't1' },
+      T2,
+    );
+    const promotedConfirm = board.goals[0]!.confirms.find(
+      (c) => c.text === 'Close baseline tuning gaps (Tier 1)',
+    );
+    expect(promotedConfirm?.detail).toContain('IQL (0.9,10)');
+    expect(promotedConfirm?.detailFolded).toBe(true);
+
+    // Turning confirms into a plan preserves details in generated markdown
+    board = applyUiAction(
+      board,
+      {
+        type: 'create_plan_from_confirms',
+        goalId: 'g1',
+        title: 'Full Experiment Plan',
+      },
+      T3,
+    );
+    const plan = board.goals[0]!.confirms.find((c) => c.kind === 'plan')!;
+    expect(plan.planContent).toContain('step_054000 on 1x RTX 4090');
+    expect(plan.planContent).toContain('IQL (0.9,10)');
+
+    // Updating detail to empty string clears detail
+    board = applyUiAction(
+      board,
+      { type: 'update_item', goalId: 'g1', kind: 'fork', itemId: 'f1', detail: '' },
+      T3,
+    );
+    expect(board.goals[0]!.forks[0]?.detail).toBeUndefined();
+    expect(board.goals[0]!.forks[0]?.detailFolded).toBeUndefined();
+  });
+
+  it('groups bullets into a folded folder without modifying original bullets, and supports rename/remove/ungroup/merge', () => {
+    let board = createEmptyBoard('conv-1', T1);
+    board = applyAgentOperations(
+      board,
+      [
+        { type: 'start_goal', title: 'RL Sweeps' },
+        {
+          type: 'add_items',
+          todos: [
+            { text: 'Check dataset split', detail: 'seed 0' },
+            { text: 'Tune IQL expectile', detail: 'tau in {0.7, 0.9}' },
+            'Run evaluation script',
+            { text: 'Tune CQL weight', detail: 'w in {0.3, 0.5}' },
+          ],
+        },
+        { type: 'update_item', kind: 'todo', itemId: 't2', done: true },
+      ],
+      T1,
+    );
+
+    const origT2 = structuredClone(board.goals[0]!.todos.find((t) => t.id === 't2')!);
+    const origT4 = structuredClone(board.goals[0]!.todos.find((t) => t.id === 't4')!);
+
+    // Group t2 and t4 into a folder via UI
+    board = applyUiAction(
+      board,
+      {
+        type: 'group_items',
+        goalId: 'g1',
+        kind: 'todo',
+        itemIds: ['t2', 't4'],
+        title: 'Offline RL hyperparameter sweeps',
+      },
+      T2,
+    );
+
+    const g1 = board.goals[0]!;
+    expect(g1.groups).toHaveLength(1);
+    expect(g1.groups?.[0]).toMatchObject({
+      id: 'grp1',
+      kind: 'todo',
+      title: 'Offline RL hyperparameter sweeps',
+      folded: true,
+    });
+    // Contiguous starting at earliest selected index (index 1): [t1, t2, t4, t3]
+    expect(g1.todos.map((t) => t.id)).toEqual(['t1', 't2', 't4', 't3']);
+
+    // Original bullets are completely unchanged except for groupId!
+    const afterT2 = g1.todos.find((t) => t.id === 't2')!;
+    const afterT4 = g1.todos.find((t) => t.id === 't4')!;
+    expect({ ...afterT2, groupId: undefined }).toMatchObject({
+      id: origT2.id,
+      text: origT2.text,
+      detail: origT2.detail,
+      done: origT2.done,
+    });
+    expect({ ...afterT4, groupId: undefined }).toMatchObject({
+      id: origT4.id,
+      text: origT4.text,
+      detail: origT4.detail,
+      done: origT4.done,
+    });
+    expect(afterT2.groupId).toBe('grp1');
+    expect(afterT4.groupId).toBe('grp1');
+    expect(board.pendingUserChanges.at(-1)?.summary).toContain('Grouped 2 TODO');
+
+    // Toggle fold and rename folder
+    board = applyUiAction(board, { type: 'toggle_group_fold', goalId: 'g1', groupId: 'grp1' }, T2);
+    expect(board.goals[0]!.groups?.[0]?.folded).toBe(false);
+    board = applyUiAction(
+      board,
+      { type: 'rename_group', goalId: 'g1', groupId: 'grp1', title: 'RL Sweeps (IQL & CQL)' },
+      T2,
+    );
+    expect(board.goals[0]!.groups?.[0]?.title).toBe('RL Sweeps (IQL & CQL)');
+
+    // Remove one item from folder
+    board = applyUiAction(
+      board,
+      { type: 'remove_from_group', goalId: 'g1', kind: 'todo', itemId: 't4' },
+      T3,
+    );
+    expect(board.goals[0]!.todos.find((t) => t.id === 't4')?.groupId).toBeUndefined();
+    expect(board.goals[0]!.groups).toHaveLength(1);
+
+    // Ungroup dissolves folder while preserving original bullets
+    board = applyUiAction(board, { type: 'ungroup_items', goalId: 'g1', groupId: 'grp1' }, T3);
+    expect(board.goals[0]!.groups).toHaveLength(0);
+    expect(board.goals[0]!.todos.every((t) => t.groupId === undefined)).toBe(true);
+    expect(board.goals[0]!.todos).toHaveLength(4);
+
+    // Deleting last member of a folder auto-prunes the empty folder
+    board = applyAgentOperations(
+      board,
+      [
+        {
+          type: 'group_items',
+          kind: 'todo',
+          itemIds: ['t2'],
+          title: 'Single-item folder',
+        },
+        { type: 'remove_item', kind: 'todo', itemId: 't2' },
+      ],
+      T3,
+    );
+    expect(board.goals[0]!.groups).toHaveLength(0);
+  });
 });

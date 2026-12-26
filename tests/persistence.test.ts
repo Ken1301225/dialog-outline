@@ -140,4 +140,35 @@ describe('BoardRepository', () => {
       },
     ]);
   });
+
+  it('caches boards by mtime and invalidates when modified externally, and reads saved plan markdown', () => {
+    const dir = makeTempDir();
+    const repoA = new BoardRepository(dir);
+    const repoB = new BoardRepository(dir);
+
+    const b1 = applyAgentOperations(
+      createEmptyBoard('conv-cache', '2026-12-25T01:00:00.000Z'),
+      [{ type: 'start_goal', title: 'Initial' }],
+      '2026-12-25T01:00:00.000Z',
+    );
+    repoA.saveBoard(b1);
+    expect(repoA.loadBoard('conv-cache').goals[0]?.title).toBe('Initial');
+
+    // External writer modifies file on disk with a newer mtime
+    const b2 = applyAgentOperations(
+      b1,
+      [{ type: 'update_goal', goalId: 'g1', title: 'Updated externally' }],
+      '2026-12-25T01:01:00.000Z',
+    );
+    repoB.saveBoard(b2);
+    const boardFile = path.join(dir, 'conversations', 'conv-cache.json');
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(boardFile, future, future);
+
+    expect(repoA.loadBoard('conv-cache').goals[0]?.title).toBe('Updated externally');
+
+    // Plan markdown save + read round-trip
+    const uri = repoA.savePlanMarkdown('conv-cache', 'c1', '# My Plan\n- Step 1\n');
+    expect(repoA.readPlanMarkdown(uri)).toBe('# My Plan\n- Step 1\n');
+  });
 });

@@ -1,6 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { computeDropIndex, type DropPlacement } from '../../shared/reorder.js';
-import type { ConfirmItem, ForkItem, GoalCard, ItemKind, TodoItem, UiAction } from '../../shared/types.js';
+import type {
+  ConfirmItem,
+  ForkItem,
+  GoalCard,
+  ItemGroup,
+  ItemKind,
+  TodoItem,
+  UiAction,
+} from '../../shared/types.js';
+import { DetailBlock } from './DetailBlock.js';
 import { InlineEdit } from './InlineEdit.js';
 
 export interface AttachedItemRef {
@@ -8,6 +17,12 @@ export interface AttachedItemRef {
   label: string;
   text: string;
 }
+
+type SectionEntry = TodoItem | ConfirmItem | ForkItem;
+
+type RenderBlock =
+  | { type: 'item'; item: SectionEntry; flatIndex: number }
+  | { type: 'group'; group: ItemGroup; members: Array<{ item: SectionEntry; flatIndex: number }> };
 
 interface ItemSectionProps {
   goal: GoalCard;
@@ -21,19 +36,36 @@ interface ItemSectionProps {
   onBranchAndDiscussFork: (goal: GoalCard, fork: ForkItem) => Promise<void>;
   onOpenPlan: (goal: GoalCard, confirm: ConfirmItem) => Promise<void>;
   onRequestAiPlan: (goal: GoalCard, selectedConfirms: ConfirmItem[], title: string) => Promise<void>;
+  onRequestAiGroup: (
+    goal: GoalCard,
+    kind: ItemKind,
+    selectedItems: Array<{ id: string; text: string; detail?: string }>,
+    suggestedTitle: string,
+  ) => Promise<void>;
   onJumpToGoal: (goalId: string) => void;
   onToggleAttach: (item: AttachedItemRef) => void;
 }
 
 const SECTION_META: Record<ItemKind, { title: string; placeholder: string }> = {
-  todo: { title: 'TODO', placeholder: '+ Add item to check next...' },
-  confirm: { title: 'CONFIRM', placeholder: '+ Add reached consensus...' },
-  fork: { title: 'FORK', placeholder: '+ Add concurrent / branch idea...' },
+  todo: { title: 'TODO', placeholder: '+ Add brief TODO summary...' },
+  confirm: { title: 'CONFIRM', placeholder: '+ Add brief consensus summary...' },
+  fork: { title: 'FORK', placeholder: '+ Add brief concurrent / branch idea...' },
 };
 
 function shortenLabel(prefix: string, text: string): string {
   const clean = text.trim();
   return clean.length > 36 ? `${prefix}: ${clean.slice(0, 35)}…` : `${prefix}: ${clean}`;
+}
+
+function buildItemAttachText(
+  goal: GoalCard,
+  prefix: string,
+  itemId: string,
+  itemText: string,
+  detail?: string,
+): string {
+  const base = `[Dialog Outline — GOAL ${goal.id}: "${goal.title}"] ${prefix} (${itemId}): ${itemText}`;
+  return detail ? `${base}\nDetails: ${detail}` : base;
 }
 
 export function ItemSection({
@@ -48,30 +80,104 @@ export function ItemSection({
   onBranchAndDiscussFork,
   onOpenPlan,
   onRequestAiPlan,
+  onRequestAiGroup,
   onJumpToGoal,
   onToggleAttach,
 }: ItemSectionProps) {
   const [draft, setDraft] = useState('');
+  const [showAddDetail, setShowAddDetail] = useState(false);
+  const [draftDetail, setDraftDetail] = useState('');
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ itemId: string; placement: DropPlacement } | null>(
     null,
   );
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+
+  // Plan builder (CONFIRM only)
   const [makingPlan, setMakingPlan] = useState(false);
   const [selectedConfirmIds, setSelectedConfirmIds] = useState<string[]>([]);
   const [planTitle, setPlanTitle] = useState('');
+
+  // Group / folder builder (TODO, CONFIRM, FORK)
+  const [grouping, setGrouping] = useState(false);
+  const [selectedGroupItemIds, setSelectedGroupItemIds] = useState<string[]>([]);
+  const [groupTitle, setGroupTitle] = useState('');
+
   const meta = SECTION_META[kind];
 
-  const regularConfirms = kind === 'confirm' ? goal.confirms.filter((c) => c.kind !== 'plan') : [];
+  const items: SectionEntry[] =
+    kind === 'todo' ? goal.todos : kind === 'confirm' ? goal.confirms : goal.forks;
+  const sectionIds = useMemo(() => items.map((it) => it.id), [items]);
+  const itemsCount = sectionIds.length;
+  const canReorder = itemsCount > 1;
+
+  const regularConfirms = useMemo(
+    () => (kind === 'confirm' ? goal.confirms.filter((c) => c.kind !== 'plan') : []),
+    [goal.confirms, kind],
+  );
+
+  const groupableItems = useMemo(
+    () =>
+      kind === 'confirm'
+        ? goal.confirms.filter((c) => c.kind !== 'plan')
+        : items,
+    [goal.confirms, items, kind],
+  );
+
+  const renderBlocks = useMemo<RenderBlock[]>(() => {
+    const groupMap = new Map<string, ItemGroup>();
+    for (const g of goal.groups ?? []) {
+      if (g.kind === kind) groupMap.set(g.id, g);
+    }
+
+    const blocks: RenderBlock[] = [];
+    const emittedGroups = new Set<string>();
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!;
+      if (item.groupId && groupMap.has(item.groupId)) {
+        if (emittedGroups.has(item.groupId)) continue;
+        emittedGroups.add(item.groupId);
+        const group = groupMap.get(item.groupId)!;
+        const members: Array<{ item: SectionEntry; flatIndex: number }> = [];
+        for (let j = 0; j < items.length; j++) {
+          if (items[j]?.groupId === group.id) {
+            members.push({ item: items[j]!, flatIndex: j });
+          }
+        }
+        blocks.push({ type: 'group', group, members });
+      } else {
+        blocks.push({ type: 'item', item, flatIndex: i });
+      }
+    }
+
+    return blocks;
+  }, [goal.groups, items, kind]);
 
   const openMakePlan = () => {
+    setGrouping(false);
     setSelectedConfirmIds(regularConfirms.map((c) => c.id));
     setPlanTitle(`Plan: ${goal.title}`);
     setMakingPlan(true);
   };
 
+  const openGroupBuilder = () => {
+    setMakingPlan(false);
+    const ungrouped = groupableItems.filter((it) => !it.groupId);
+    const initial = (ungrouped.length >= 2 ? ungrouped : groupableItems).map((it) => it.id);
+    setSelectedGroupItemIds(initial);
+    setGroupTitle('');
+    setGrouping(true);
+  };
+
   const toggleSelectedConfirm = (id: string) => {
     setSelectedConfirmIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectedGroupItem = (id: string) => {
+    setSelectedGroupItemIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
   };
@@ -98,21 +204,61 @@ export function ItemSection({
     await onRequestAiPlan(goal, selected, cleanTitle);
   };
 
-  const sectionIds =
-    kind === 'todo'
-      ? goal.todos.map((t) => t.id)
-      : kind === 'confirm'
-        ? goal.confirms.map((c) => c.id)
-        : goal.forks.map((f) => f.id);
-  const itemsCount = sectionIds.length;
-  const canReorder = itemsCount > 1;
+  const defaultFolderTitle = (): string => {
+    const first = groupableItems.find((it) => selectedGroupItemIds.includes(it.id));
+    if (first) {
+      const short = first.text.length > 36 ? `${first.text.slice(0, 35)}…` : first.text;
+      return `${short} (+${Math.max(0, selectedGroupItemIds.length - 1)})`;
+    }
+    return `${meta.title} group (${selectedGroupItemIds.length})`;
+  };
+
+  const handleGroupLocally = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedGroupItemIds.length === 0) return;
+    const title = groupTitle.trim() || defaultFolderTitle();
+    const ids = [...selectedGroupItemIds];
+    setGrouping(false);
+    setGroupTitle('');
+    await onMutate({
+      type: 'group_items',
+      goalId: goal.id,
+      kind,
+      itemIds: ids,
+      title,
+      folded: true,
+    });
+  };
+
+  const handleAskAiGroup = async () => {
+    const selected = groupableItems.filter((it) => selectedGroupItemIds.includes(it.id));
+    if (selected.length === 0) return;
+    const suggested = groupTitle.trim();
+    setGrouping(false);
+    setGroupTitle('');
+    await onRequestAiGroup(
+      goal,
+      kind,
+      selected.map((it) => ({ id: it.id, text: it.text, detail: it.detail })),
+      suggested,
+    );
+  };
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draft.trim();
     if (!trimmed) return;
+    const detail = draftDetail.trim();
     setDraft('');
-    await onMutate({ type: 'add_item', goalId: goal.id, kind, text: trimmed });
+    setDraftDetail('');
+    setShowAddDetail(false);
+    await onMutate({
+      type: 'add_item',
+      goalId: goal.id,
+      kind,
+      text: trimmed,
+      ...(detail ? { detail } : {}),
+    });
   };
 
   const handleReorder = (itemId: string, toIndex: number) => {
@@ -125,12 +271,33 @@ export function ItemSection({
     });
   };
 
-  const makeAttachRef = (itemId: string, itemText: string): AttachedItemRef => {
+  const makeAttachRef = (itemId: string, itemText: string, detail?: string): AttachedItemRef => {
     const prefix = kind.toUpperCase();
     return {
       key: `${goal.id}:${kind}:${itemId}`,
       label: shortenLabel(prefix, itemText),
-      text: `[Dialog Outline — GOAL ${goal.id}: "${goal.title}"] ${prefix} (${itemId}): ${itemText}`,
+      text: buildItemAttachText(goal, prefix, itemId, itemText, detail),
+    };
+  };
+
+  const makeGroupAttachRef = (
+    group: ItemGroup,
+    members: Array<{ item: SectionEntry; flatIndex: number }>,
+  ): AttachedItemRef => {
+    const prefix = kind.toUpperCase();
+    const lines = [
+      `[Dialog Outline — GOAL ${goal.id}: "${goal.title}"] ${prefix} FOLDER (${group.id}): ${group.title}`,
+    ];
+    for (const { item } of members) {
+      lines.push(`- (${item.id}) ${item.text}`);
+      if (item.detail) {
+        lines.push(`  Details: ${item.detail}`);
+      }
+    }
+    return {
+      key: `${goal.id}:group:${group.id}`,
+      label: shortenLabel('FOLDER', group.title),
+      text: lines.join('\n'),
     };
   };
 
@@ -224,6 +391,88 @@ export function ItemSection({
     );
   };
 
+  const renderDetailTriangle = (item: SectionEntry) => {
+    if (!item.detail) return null;
+    const isFolded = item.detailFolded !== false;
+    return (
+      <button
+        type="button"
+        className="detail-tri-btn"
+        title={isFolded ? 'Unfold details' : 'Fold details'}
+        aria-label={isFolded ? 'Unfold details' : 'Fold details'}
+        aria-expanded={!isFolded}
+        onClick={(e) => {
+          e.stopPropagation();
+          void onMutate({
+            type: 'toggle_item_detail',
+            goalId: goal.id,
+            kind,
+            itemId: item.id,
+          });
+        }}
+      >
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 12 12"
+          fill="currentColor"
+          className={isFolded ? 'detail-tri' : 'detail-tri expanded'}
+        >
+          <path d="M4 2.2L9.2 6 4 9.8V2.2Z" />
+        </svg>
+      </button>
+    );
+  };
+
+  const renderDetailContent = (item: SectionEntry) => {
+    if (!item.detail || item.detailFolded !== false) return null;
+    return (
+      <DetailBlock
+        detail={item.detail}
+        onEditingChange={(ed) => setEditingItemId(ed ? item.id : null)}
+        onSave={(nextDetail) =>
+          void onMutate({
+            type: 'update_item',
+            goalId: goal.id,
+            kind,
+            itemId: item.id,
+            detail: nextDetail,
+          })
+        }
+      />
+    );
+  };
+
+  const renderRemoveFromFolderButton = (item: SectionEntry) => {
+    if (!item.groupId) return null;
+    return (
+      <button
+        type="button"
+        className="icon-btn"
+        title="Remove from folder"
+        aria-label="Remove bullet from folder"
+        onClick={() =>
+          void onMutate({
+            type: 'remove_from_group',
+            goalId: goal.id,
+            kind,
+            itemId: item.id,
+          })
+        }
+      >
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+          <path
+            d="M6.5 4.5L3 8l3.5 3.5M3.5 8H12"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </button>
+    );
+  };
+
   const renderReorderControls = (itemId: string, index: number) => {
     if (!canReorder) return null;
     const kindLabel = kind.toUpperCase();
@@ -291,7 +540,7 @@ export function ItemSection({
   };
 
   const renderTodoRow = (todo: TodoItem, index: number) => {
-    const attachRef = makeAttachRef(todo.id, todo.text);
+    const attachRef = makeAttachRef(todo.id, todo.text, todo.detail);
     const isAttached = attachedKeys.has(attachRef.key);
 
     return (
@@ -318,22 +567,27 @@ export function ItemSection({
           />
         </span>
         <div className="item-main">
-          <InlineEdit
-            value={todo.text}
-            className={`item-text${todo.done ? ' is-done' : ''}`}
-            onEditingChange={(ed) => setEditingItemId(ed ? todo.id : null)}
-            onSave={(next) =>
-              void onMutate({
-                type: 'update_item',
-                goalId: goal.id,
-                kind: 'todo',
-                itemId: todo.id,
-                text: next,
-              })
-            }
-          />
+          <div className="item-headline">
+            {renderDetailTriangle(todo)}
+            <InlineEdit
+              value={todo.text}
+              className={`item-text${todo.done ? ' is-done' : ''}`}
+              onEditingChange={(ed) => setEditingItemId(ed ? todo.id : null)}
+              onSave={(next) =>
+                void onMutate({
+                  type: 'update_item',
+                  goalId: goal.id,
+                  kind: 'todo',
+                  itemId: todo.id,
+                  text: next,
+                })
+              }
+            />
+          </div>
+          {renderDetailContent(todo)}
         </div>
         <div className="item-actions">
+          {renderRemoveFromFolderButton(todo)}
           {renderReorderControls(todo.id, index)}
           <button
             type="button"
@@ -424,6 +678,7 @@ export function ItemSection({
 
   const renderConfirmRow = (confirm: ConfirmItem, index: number) => {
     const isPlan = confirm.kind === 'plan';
+    const previewText = confirm.planContent?.trim() || confirm.planPreview?.trim();
     const attachRef: AttachedItemRef = isPlan
       ? {
           key: `${goal.id}:confirm:${confirm.id}`,
@@ -431,12 +686,12 @@ export function ItemSection({
           text: [
             `[Dialog Outline — GOAL ${goal.id}: "${goal.title}"] PLAN (${confirm.id}): ${confirm.text}`,
             confirm.planUri ? `URI: ${confirm.planUri}` : '',
-            confirm.planContent ? `\n${confirm.planContent}` : '',
+            previewText ? `\n${previewText}` : '',
           ]
             .filter(Boolean)
             .join('\n'),
         }
-      : makeAttachRef(confirm.id, confirm.text);
+      : makeAttachRef(confirm.id, confirm.text, confirm.detail);
     const isAttached = attachedKeys.has(attachRef.key);
 
     if (isPlan) {
@@ -489,15 +744,15 @@ export function ItemSection({
                 <span className="plan-count-hint">({confirm.sourceConfirmCount})</span>
               )}
             </div>
-            {!isFolded && confirm.planContent && (
+            {!isFolded && previewText && (
               <div className="plan-inline-preview">
-                <pre className="plan-inline-text">{confirm.planContent.trim()}</pre>
+                <pre className="plan-inline-text">{previewText}</pre>
                 <button
                   type="button"
                   className="btn btn-ghost btn-tiny"
                   onClick={() => void onOpenPlan(goal, confirm)}
                 >
-                  Open in side pane →
+                  Open full plan →
                 </button>
               </div>
             )}
@@ -578,22 +833,27 @@ export function ItemSection({
           ✓
         </span>
         <div className="item-main">
-          <InlineEdit
-            value={confirm.text}
-            className="item-text"
-            onEditingChange={(ed) => setEditingItemId(ed ? confirm.id : null)}
-            onSave={(next) =>
-              void onMutate({
-                type: 'update_item',
-                goalId: goal.id,
-                kind: 'confirm',
-                itemId: confirm.id,
-                text: next,
-              })
-            }
-          />
+          <div className="item-headline">
+            {renderDetailTriangle(confirm)}
+            <InlineEdit
+              value={confirm.text}
+              className="item-text"
+              onEditingChange={(ed) => setEditingItemId(ed ? confirm.id : null)}
+              onSave={(next) =>
+                void onMutate({
+                  type: 'update_item',
+                  goalId: goal.id,
+                  kind: 'confirm',
+                  itemId: confirm.id,
+                  text: next,
+                })
+              }
+            />
+          </div>
+          {renderDetailContent(confirm)}
         </div>
         <div className="item-actions">
+          {renderRemoveFromFolderButton(confirm)}
           {renderReorderControls(confirm.id, index)}
           {canUpdateContext && (
             <button
@@ -642,7 +902,7 @@ export function ItemSection({
   };
 
   const renderForkRow = (fork: ForkItem, index: number) => {
-    const attachRef = makeAttachRef(fork.id, fork.text);
+    const attachRef = makeAttachRef(fork.id, fork.text, fork.detail);
     const isAttached = attachedKeys.has(attachRef.key);
     const promotedGoal = fork.promotedGoalId
       ? allGoals.find((g) => g.id === fork.promotedGoalId)
@@ -659,20 +919,24 @@ export function ItemSection({
           ⑂
         </span>
         <div className="item-main">
-          <InlineEdit
-            value={fork.text}
-            className={`item-text${fork.status === 'dismissed' ? ' is-dismissed' : ''}`}
-            onEditingChange={(ed) => setEditingItemId(ed ? fork.id : null)}
-            onSave={(next) =>
-              void onMutate({
-                type: 'update_item',
-                goalId: goal.id,
-                kind: 'fork',
-                itemId: fork.id,
-                text: next,
-              })
-            }
-          />
+          <div className="item-headline">
+            {renderDetailTriangle(fork)}
+            <InlineEdit
+              value={fork.text}
+              className={`item-text${fork.status === 'dismissed' ? ' is-dismissed' : ''}`}
+              onEditingChange={(ed) => setEditingItemId(ed ? fork.id : null)}
+              onSave={(next) =>
+                void onMutate({
+                  type: 'update_item',
+                  goalId: goal.id,
+                  kind: 'fork',
+                  itemId: fork.id,
+                  text: next,
+                })
+              }
+            />
+          </div>
+          {renderDetailContent(fork)}
           {fork.status === 'promoted' && promotedGoal && (
             <button
               type="button"
@@ -684,6 +948,7 @@ export function ItemSection({
           )}
         </div>
         <div className="item-actions">
+          {renderRemoveFromFolderButton(fork)}
           {renderReorderControls(fork.id, index)}
           {fork.status !== 'promoted' && canSendMessage && (
             <button
@@ -799,6 +1064,131 @@ export function ItemSection({
     );
   };
 
+  const renderEntry = (item: SectionEntry, index: number) => {
+    if (kind === 'todo') return renderTodoRow(item as TodoItem, index);
+    if (kind === 'confirm') return renderConfirmRow(item as ConfirmItem, index);
+    return renderForkRow(item as ForkItem, index);
+  };
+
+  const renderGroupBlock = (
+    group: ItemGroup,
+    members: Array<{ item: SectionEntry; flatIndex: number }>,
+  ) => {
+    const groupAttachRef = makeGroupAttachRef(group, members);
+    const isGroupAttached = attachedKeys.has(groupAttachRef.key);
+    const doneTodosCount =
+      kind === 'todo'
+        ? members.filter(({ item }) => (item as TodoItem).done).length
+        : 0;
+    const countLabel =
+      kind === 'todo' ? `${doneTodosCount}/${members.length}` : `${members.length}`;
+
+    return (
+      <li
+        key={`group-${group.id}`}
+        className={`item-group-card${isGroupAttached ? ' is-attached' : ''}`}
+      >
+        <div
+          className="item-group-header"
+          role="button"
+          tabIndex={0}
+          aria-expanded={!group.folded}
+          onClick={() =>
+            void onMutate({ type: 'toggle_group_fold', goalId: goal.id, groupId: group.id })
+          }
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              void onMutate({ type: 'toggle_group_fold', goalId: goal.id, groupId: group.id });
+            }
+          }}
+        >
+          <svg
+            width="11"
+            height="11"
+            viewBox="0 0 12 12"
+            fill="currentColor"
+            className={group.folded ? 'detail-tri' : 'detail-tri expanded'}
+          >
+            <path d="M4 2.2L9.2 6 4 9.8V2.2Z" />
+          </svg>
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            className="folder-icon"
+            aria-hidden="true"
+          >
+            <path
+              d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <InlineEdit
+            value={group.title}
+            className="item-group-title"
+            stopClickPropagation
+            onSave={(next) =>
+              void onMutate({
+                type: 'rename_group',
+                goalId: goal.id,
+                groupId: group.id,
+                title: next,
+              })
+            }
+          />
+          <span className="item-group-count">({countLabel})</span>
+          <div className="item-group-actions" onClick={(e) => e.stopPropagation()}>
+            {canUpdateContext && (
+              <button
+                type="button"
+                className={`icon-btn${isGroupAttached ? ' active' : ''}`}
+                title={
+                  isGroupAttached
+                    ? 'Detach folder from next message'
+                    : 'Attach folder and all its bullets to next message'
+                }
+                aria-label="Attach folder to next message"
+                onClick={() => onToggleAttach(groupAttachRef)}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M11.5 4.8L6.2 10.1a1.75 1.75 0 1 1-2.5-2.5l5.8-5.8a3 3 0 1 1 4.2 4.2l-5.8 5.8a4.2 4.2 0 0 1-6-6L7 0.7"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-tiny"
+              title="Ungroup folder back into flat bullets (keeps all bullets unchanged)"
+              onClick={() =>
+                void onMutate({
+                  type: 'ungroup_items',
+                  goalId: goal.id,
+                  groupId: group.id,
+                })
+              }
+            >
+              Ungroup
+            </button>
+          </div>
+        </div>
+        {!group.folded && (
+          <ul className="item-list item-group-body">
+            {members.map(({ item, flatIndex }) => renderEntry(item, flatIndex))}
+          </ul>
+        )}
+      </li>
+    );
+  };
+
   return (
     <section className={`item-section ${kind}`}>
       <div className="section-header">
@@ -806,17 +1196,80 @@ export function ItemSection({
           {meta.title}
           <span className="section-count">({itemsCount})</span>
         </span>
-        {kind === 'confirm' && regularConfirms.length > 0 && (
-          <button
-            type="button"
-            className={`btn btn-ghost btn-tiny${makingPlan ? ' is-active-toggle' : ''}`}
-            title="Turn selected CONFIRM bullets into a folded Plan entry"
-            onClick={() => (makingPlan ? setMakingPlan(false) : openMakePlan())}
-          >
-            Make Plan
-          </button>
-        )}
+        <div className="section-header-actions">
+          {groupableItems.length >= 2 && (
+            <button
+              type="button"
+              className={`btn btn-ghost btn-tiny${grouping ? ' is-active-toggle' : ''}`}
+              title={`Group ${meta.title} bullets into a collapsible folder without changing the bullets`}
+              onClick={() => (grouping ? setGrouping(false) : openGroupBuilder())}
+            >
+              Group
+            </button>
+          )}
+          {kind === 'confirm' && regularConfirms.length > 0 && (
+            <button
+              type="button"
+              className={`btn btn-ghost btn-tiny${makingPlan ? ' is-active-toggle' : ''}`}
+              title="Turn selected CONFIRM bullets into a folded Plan entry"
+              onClick={() => (makingPlan ? setMakingPlan(false) : openMakePlan())}
+            >
+              Make Plan
+            </button>
+          )}
+        </div>
       </div>
+
+      {grouping && groupableItems.length >= 2 && (
+        <form className="group-builder" onSubmit={handleGroupLocally}>
+          <div className="plan-builder-title">
+            Select {meta.title} bullets to put in a folder (original bullets stay unchanged):
+          </div>
+          <div className="plan-builder-list">
+            {groupableItems.map((it) => (
+              <label key={it.id} className="plan-builder-check">
+                <input
+                  type="checkbox"
+                  checked={selectedGroupItemIds.includes(it.id)}
+                  onChange={() => toggleSelectedGroupItem(it.id)}
+                />
+                <span>{it.text}</span>
+              </label>
+            ))}
+          </div>
+          <input
+            className="text-input"
+            value={groupTitle}
+            onChange={(e) => setGroupTitle(e.target.value)}
+            placeholder="Folder name summarizing these bullets (optional for AI)"
+            aria-label="Folder name"
+          />
+          <div className="plan-builder-actions">
+            <button type="button" className="btn btn-tiny" onClick={() => setGrouping(false)}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="btn btn-tiny"
+              disabled={selectedGroupItemIds.length === 0}
+              title="Create folded folder immediately without modifying bullets"
+            >
+              Group Locally
+            </button>
+            {canSendMessage && (
+              <button
+                type="button"
+                className="btn btn-primary btn-tiny"
+                disabled={selectedGroupItemIds.length === 0}
+                title="Ask assistant in chat to summarize a folder name and group selected bullets"
+                onClick={() => void handleAskAiGroup()}
+              >
+                Ask AI to Name &amp; Group
+              </button>
+            )}
+          </div>
+        </form>
+      )}
 
       {kind === 'confirm' && makingPlan && regularConfirms.length > 0 && (
         <form className="plan-builder" onSubmit={handlePackPlanLocally}>
@@ -843,11 +1296,7 @@ export function ItemSection({
             aria-label="Plan title"
           />
           <div className="plan-builder-actions">
-            <button
-              type="button"
-              className="btn btn-tiny"
-              onClick={() => setMakingPlan(false)}
-            >
+            <button type="button" className="btn btn-tiny" onClick={() => setMakingPlan(false)}>
               Cancel
             </button>
             <button
@@ -875,19 +1324,47 @@ export function ItemSection({
 
       {itemsCount > 0 && (
         <ul className="item-list">
-          {kind === 'todo' && goal.todos.map(renderTodoRow)}
-          {kind === 'confirm' && goal.confirms.map(renderConfirmRow)}
-          {kind === 'fork' && goal.forks.map(renderForkRow)}
+          {renderBlocks.map((block) =>
+            block.type === 'group'
+              ? renderGroupBlock(block.group, block.members)
+              : renderEntry(block.item, block.flatIndex),
+          )}
         </ul>
       )}
-      <form className="add-item-form" onSubmit={handleAdd}>
-        <input
-          className="add-item-input"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder={meta.placeholder}
-          aria-label={`Add ${meta.title}`}
-        />
+
+      <form className="add-item-wrap" onSubmit={handleAdd}>
+        <div className="add-item-form">
+          <input
+            className="add-item-input"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={meta.placeholder}
+            aria-label={`Add ${meta.title}`}
+          />
+          <button
+            type="button"
+            className={`btn btn-ghost btn-tiny add-detail-toggle${showAddDetail ? ' is-active-toggle' : ''}`}
+            title="Attach folded numbers/details to this new item"
+            onClick={() => setShowAddDetail((v) => !v)}
+          >
+            + detail
+          </button>
+        </div>
+        {showAddDetail && (
+          <textarea
+            className="detail-textarea add-detail-textarea"
+            rows={2}
+            value={draftDetail}
+            onChange={(e) => setDraftDetail(e.target.value)}
+            placeholder="Concrete numbers, hyperparams, or specifics (folded behind ▸)..."
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void handleAdd(e);
+              }
+            }}
+          />
+        )}
       </form>
     </section>
   );

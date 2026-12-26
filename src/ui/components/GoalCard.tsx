@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import type { ConfirmItem, ForkItem, GoalCard as GoalCardModel, TodoItem, UiAction } from '../../shared/types.js';
+import React, { memo, useState } from 'react';
+import type { ConfirmItem, ForkItem, GoalCard as GoalCardModel, ItemKind, TodoItem, UiAction } from '../../shared/types.js';
 import { InlineEdit } from './InlineEdit.js';
 import { type AttachedItemRef, ItemSection } from './ItemSection.js';
 
@@ -15,6 +15,12 @@ interface GoalCardProps {
   onBranchAndDiscussFork: (goal: GoalCardModel, fork: ForkItem) => Promise<void>;
   onOpenPlan: (goal: GoalCardModel, confirm: ConfirmItem) => Promise<void>;
   onRequestAiPlan: (goal: GoalCardModel, selectedConfirms: ConfirmItem[], title: string) => Promise<void>;
+  onRequestAiGroup: (
+    goal: GoalCardModel,
+    kind: ItemKind,
+    selectedItems: Array<{ id: string; text: string; detail?: string }>,
+    suggestedTitle: string,
+  ) => Promise<void>;
   onJumpToGoal: (goalId: string) => void;
   onToggleAttach: (item: AttachedItemRef) => void;
 }
@@ -24,14 +30,22 @@ function buildGoalAttachRef(goal: GoalCardModel): AttachedItemRef {
   if (goal.todos.length > 0) {
     lines.push(
       'TODO:',
-      ...goal.todos.map((t) => `- [${t.done ? 'x' : ' '}] ${t.text}`),
+      ...goal.todos.map((t) =>
+        `- [${t.done ? 'x' : ' '}] ${t.text}${t.detail ? ` (${t.detail})` : ''}`,
+      ),
     );
   }
   if (goal.confirms.length > 0) {
-    lines.push('CONFIRM:', ...goal.confirms.map((c) => `- ${c.text}`));
+    lines.push(
+      'CONFIRM:',
+      ...goal.confirms.map((c) => `- ${c.text}${c.detail ? ` (${c.detail})` : ''}`),
+    );
   }
   if (goal.forks.length > 0) {
-    lines.push('FORK:', ...goal.forks.map((f) => `- (${f.status}) ${f.text}`));
+    lines.push(
+      'FORK:',
+      ...goal.forks.map((f) => `- (${f.status}) ${f.text}${f.detail ? ` (${f.detail})` : ''}`),
+    );
   }
   const shortTitle = goal.title.length > 32 ? `${goal.title.slice(0, 31)}…` : goal.title;
   return {
@@ -41,7 +55,7 @@ function buildGoalAttachRef(goal: GoalCardModel): AttachedItemRef {
   };
 }
 
-export function GoalCard({
+export const GoalCard = memo(function GoalCard({
   goal,
   isActiveGoal,
   allGoals,
@@ -53,6 +67,7 @@ export function GoalCard({
   onBranchAndDiscussFork,
   onOpenPlan,
   onRequestAiPlan,
+  onRequestAiGroup,
   onJumpToGoal,
   onToggleAttach,
 }: GoalCardProps) {
@@ -378,6 +393,7 @@ export function GoalCard({
             onBranchAndDiscussFork={onBranchAndDiscussFork}
             onOpenPlan={onOpenPlan}
             onRequestAiPlan={onRequestAiPlan}
+            onRequestAiGroup={onRequestAiGroup}
             onJumpToGoal={onJumpToGoal}
             onToggleAttach={onToggleAttach}
           />
@@ -393,6 +409,7 @@ export function GoalCard({
             onBranchAndDiscussFork={onBranchAndDiscussFork}
             onOpenPlan={onOpenPlan}
             onRequestAiPlan={onRequestAiPlan}
+            onRequestAiGroup={onRequestAiGroup}
             onJumpToGoal={onJumpToGoal}
             onToggleAttach={onToggleAttach}
           />
@@ -408,6 +425,7 @@ export function GoalCard({
             onBranchAndDiscussFork={onBranchAndDiscussFork}
             onOpenPlan={onOpenPlan}
             onRequestAiPlan={onRequestAiPlan}
+            onRequestAiGroup={onRequestAiGroup}
             onJumpToGoal={onJumpToGoal}
             onToggleAttach={onToggleAttach}
           />
@@ -415,4 +433,4 @@ export function GoalCard({
       )}
     </article>
   );
-}
+});

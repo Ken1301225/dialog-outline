@@ -104,6 +104,64 @@ describe('formatBoardSummary', () => {
     expect(summary).toContain('CONFIRM [PLAN, folded]: c2: Post-SFT RL Plan');
     expect(summary).toContain('file:///tmp/plan.md');
   });
+
+  it('renders item detail previews and groups bullets under FOLDER headers', () => {
+    const board = makeBoard({
+      activeGoalId: 'g1',
+      goals: [
+        {
+          id: 'g1',
+          title: 'Baseline Experiments',
+          status: 'active',
+          folded: false,
+          groups: [
+            {
+              id: 'grp1',
+              kind: 'todo',
+              title: 'Baseline tuning & replication',
+              folded: true,
+              createdAt: '2026-12-25T00:00:00.000Z',
+              updatedAt: '2026-12-25T00:00:00.000Z',
+            },
+          ],
+          todos: [
+            {
+              id: 't1',
+              text: 'Close baseline tuning gaps',
+              detail: 'IQL (0.9,10), CQL w in {0.3,0.5}, MOPO lambda in {2.5,5,10}',
+              detailFolded: true,
+              groupId: 'grp1',
+              done: false,
+              updatedAt: '2026-12-25T00:00:00.000Z',
+            },
+            {
+              id: 't2',
+              text: 'Replicate Seeds 1-2 for Gated TS',
+              groupId: 'grp1',
+              done: true,
+              updatedAt: '2026-12-25T00:00:00.000Z',
+            },
+            {
+              id: 't3',
+              text: 'Check GPU memory headroom',
+              done: false,
+              updatedAt: '2026-12-25T00:00:00.000Z',
+            },
+          ],
+          confirms: [],
+          forks: [],
+          createdAt: '2026-12-25T00:00:00.000Z',
+          updatedAt: '2026-12-25T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const summary = formatBoardSummary(board);
+    expect(summary).toContain('FOLDER [grp1, folded]: Baseline tuning & replication');
+    expect(summary).toContain('t1: Close baseline tuning gaps [detail: IQL (0.9,10)');
+    expect(summary).toContain('t2: Replicate Seeds 1-2 for Gated TS');
+    expect(summary).toContain('TODO: [ ] t3: Check GPU memory headroom');
+  });
 });
 
 describe('formatUserChangesNotice', () => {

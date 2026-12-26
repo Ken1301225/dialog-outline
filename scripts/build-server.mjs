@@ -12,6 +12,7 @@ await Promise.all([
     entryPoints: [path.join(rootDir, 'src/server/index.ts')],
     outfile: path.join(rootDir, 'dist/server.mjs'),
     bundle: true,
+    minify: true,
     platform: 'node',
     format: 'esm',
     target: 'node20',
@@ -22,6 +23,7 @@ await Promise.all([
     entryPoints: [path.join(rootDir, 'src/hook/sync-hook.ts')],
     outfile: path.join(rootDir, 'dist/sync-hook.mjs'),
     bundle: true,
+    minify: true,
     platform: 'node',
     format: 'esm',
     target: 'node20',
@@ -29,4 +31,4 @@ await Promise.all([
   }),
 ]);
 
-console.log('Built dist/server.mjs and dist/sync-hook.mjs');
+console.log('Built minified dist/server.mjs and dist/sync-hook.mjs');
